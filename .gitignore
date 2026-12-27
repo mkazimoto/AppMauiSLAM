@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.apk
+*.aab
+AppPackages/
+BundleArtifacts/
+.gradle/
+local.properties

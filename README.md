@@ -1,0 +1,111 @@
+# LDS-01RR | Mapeamento SLAM 2D (Android)
+
+Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de um robô com varreduras LIDAR sintéticas ou recebidas de um ESP32 via USB OTG. A interface, o protocolo serial e os algoritmos foram migrados do aplicativo Windows Forms `AppWinFormsSLAM`.
+
+## Requisitos
+
+- SDK do .NET 10.
+- Workload MAUI para Android (`dotnet workload install maui-android`).
+- Android SDK 36.
+- Dispositivo Android com suporte a USB Host (`android.hardware.usb.host`) e cabo/adaptador OTG para usar o ESP32.
+- Para validação real do USB, um ESP32 com chip serial compatível (CDC ACM, CP210x, CH34x, FTDI, Prolific ou STM32) e o LDS-01RR conectado ao firmware.
+
+Não há suporte a Windows, iOS ou MacCatalyst nesta migração. O emulador Android serve para testar o simulador, mas não valida o USB Host físico.
+
+## Compilar e executar
+
+Na raiz do repositório:
+
+```powershell
+dotnet build .\src\LidarSlam.App\LidarSlam.App.csproj -f net10.0-android
+```
+
+O APK de depuração é gerado em `src\LidarSlam.App\bin\Debug\net10.0-android\com.mkazimoto.lidarslam-Signed.apk`.
+
+Com um dispositivo Android conectado e depuração USB habilitada:
+
+```powershell
+dotnet build .\src\LidarSlam.App\LidarSlam.App.csproj -t:Run -f net10.0-android
+```
+
+Também é possível instalar o APK diretamente:
+
+```powershell
+adb install -r .\src\LidarSlam.App\bin\Debug\net10.0-android\com.mkazimoto.lidarslam-Signed.apk
+```
+
+## Testes
+
+Testes unitários do núcleo, parser serial e controlador:
+
+```powershell
+dotnet test .\tests\LidarSlam.Tests\LidarSlam.Tests.csproj
+```
+
+Verificações de alinhamento inicial, localização, armazenamento, mapa e navegação autônoma:
+
+```powershell
+dotnet run -c Release --project .\verification\InitialAlignmentChecks.csproj
+```
+
+Sonda de desempenho do núcleo (tempo e alocação por operação; usar sempre em Release para comparar antes/depois):
+
+```powershell
+dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe.csproj
+```
+
+## Como usar
+
+- **Iniciar / Pausar / Continuar**: inicia, pausa ou retoma a simulação. Após a conclusão, o botão fica desabilitado como **Concluído**.
+- **Reiniciar**: apaga o mapa salvo do ambiente selecionado e reinicia a posição, a rota e o mapa.
+- **Mapa**: escolhe um dos cinco ambientes internos. Ao trocar de ambiente, o mapa concluído salvo é restaurado, se existir; um mapeamento incompleto é descartado.
+- **USB e baud**: lista os dispositivos USB compatíveis encontrados, permite atualizar a lista e selecionar `115200`, `230400`, `460800` ou `921600` baud.
+- **Conectar ESP32 via USB**: solicita permissão de acesso ao USB, interrompe o simulador e adiciona cada varredura recebida ao mapa. O dispositivo e a velocidade usados são salvos. **Desconectar** retorna ao simulador e reinicia o mapa de demonstração.
+- **Navegação autônoma**: com o ESP32 conectado, inicia a exploração por fronteiras e o retorno à origem. A navegação pausa quando a localização é perdida e para se o robô não responder ou não houver rota livre até a origem.
+- **Comandos manuais**: **Frente**, **Girar para Esquerda**, **Girar para Direita** e **Voltar** enviam um passo discreto ao firmware. Ficam desabilitados durante a navegação autônoma.
+- **Zoom e toque**: os botões `+`/`−` alteram o zoom; arrastar com um dedo desloca o mapa; a pinça com dois dedos faz zoom ancorado no centro dos dedos.
+
+A barra inferior mostra a pose estimada, o número de varreduras, o tamanho do mapa, a qualidade da localização e o estado da entrada USB. A tela permanece ligada enquanto a simulação está em execução ou o ESP32 está conectado.
+
+## Protocolo do ESP32 e do LIDAR
+
+O aplicativo recebe uma amostra por linha no formato CSV `angulo_graus,distancia_mm` (ou `angulo_graus:distancia_mm`), terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos fecha uma varredura. Distâncias menores ou iguais a zero e maiores que 6500 mm são ignoradas; linhas inválidas geram uma mensagem de protocolo.
+
+Na mesma conexão, o aplicativo envia comandos de movimento, um por linha terminada em `\n`: `FRENTE`, `ESQUERDA`, `DIREITA` e `VOLTAR`. Recomenda-se um passo de translação em torno de 10 cm e um passo de giro em torno de 15° no firmware.
+
+O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor. O projeto de firmware de referência está em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
+
+No modo USB, o mapeamento aguarda uma varredura com duas paredes perpendiculares próximas para definir os eixos do mapa e a pose inicial na origem. As regras de alinhamento inicial, localização, preservação do mapa quando a localização é perdida, células temporárias, remoção de obstáculos móveis e salvamento automático são as mesmas do aplicativo original.
+
+## Armazenamento
+
+Os dados ficam na pasta privada do aplicativo no Android (`FileSystem.AppDataDirectory`):
+
+- `maps/`: um arquivo JSON por ambiente concluído, contendo paredes fixas confirmadas, obstáculos temporários e histórico de feixes.
+- `serial-settings.json`: último dispositivo USB selecionado e velocidade serial.
+
+A migração usa armazenamento novo e não importa os arquivos do Windows Forms em `%LOCALAPPDATA%\LidarSlamDemo`. O formato JSON interno dos mapas foi preservado.
+
+## Estrutura
+
+- `src/LidarSlam.Core`: algoritmos de SLAM, localização, alinhamento inicial, navegação autônoma, armazenamento, parser serial, sessão ESP32, abstrações de transporte e controlador da sessão. Não depende de MAUI, Android ou WinForms.
+- `src/LidarSlam.App`: aplicativo MAUI Android, interface, ViewModel, canvas SkiaSharp e implementação USB nativa.
+- `src/LidarSlam.App/Platforms/Android`: enumeração/permissão USB, transporte serial, filtro de dispositivos e tela sempre ligada.
+- `src/LidarSlam.App/Views/MapCanvasView.cs`: renderização do mapa, grid, feixes, robô, legenda e gestos de toque.
+- `tests/LidarSlam.Tests`: testes do parser, sessão serial, armazenamento e controlador.
+- `verification`: verificações de regressão do SLAM e da navegação autônoma.
+
+## Dependências
+
+- [SkiaSharp.Views.Maui.Controls](https://github.com/mono/SkiaSharp): desenho do mapa.
+- [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet): propriedades e comandos MVVM.
+- [UsbSerialForAndroid](https://github.com/anotherlab/UsbSerialForAndroid) (MIT): drivers USB serial sobre a API USB Host do Android.
+
+## Limitações desta migração
+
+- Suporte somente Android; não há projeto Windows, iOS ou MacCatalyst.
+- A navegação autônoma depende apenas do mapa e da pose estimados pelo LIDAR; não detecta obstáculos que o sensor não vê, como degraus ou objetos baixos.
+- O aplicativo não decodifica diretamente o protocolo do LDS-01RR e não fornece odometria.
+- Ao ir para segundo plano, timers, navegação e aplicação de varreduras são pausados; não há serviço em primeiro plano. O mapa em memória é preservado e o usuário retoma manualmente.
+- A desconexão do cabo USB interrompe a navegação e reinicia o mapa de demonstração.
+- O resultado não é adequado para controle de um robô real sem validação de segurança e de hardware.

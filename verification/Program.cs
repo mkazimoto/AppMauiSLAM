@@ -1,0 +1,585 @@
+using System.Drawing;
+using System.Reflection;
+using System.Text.Json;
+using LidarSlam.Core;
+
+static PointF Rotate(double x, double y, double angle) =>
+    new((float)(x * Math.Cos(angle) - y * Math.Sin(angle)),
+        (float)(x * Math.Sin(angle) + y * Math.Cos(angle)));
+
+static PointF[] Corner(double angle) =>
+    Enumerable.Range(0, 41)
+        .SelectMany(i => new[] { Rotate(1 + i * 0.05, 1, angle), Rotate(1, 1 + i * 0.05, angle) })
+        .ToArray();
+
+static PointF[] RoomScan(double heading)
+{
+    var points = new List<PointF>();
+    for (var degrees = 0; degrees < 360; degrees++)
+    {
+        var localAngle = degrees * Math.PI / 180;
+        var x = Math.Cos(localAngle + heading);
+        var y = Math.Sin(localAngle + heading);
+        var distanceX = (x > 0 ? 2 : -4) / x;
+        var distanceY = (y > 0 ? 1.5 : -2.5) / y;
+        var distance = Math.Min(distanceX, distanceY);
+        points.Add(new PointF((float)(distance * Math.Cos(localAngle)), (float)(distance * Math.Sin(localAngle))));
+    }
+
+    return points.ToArray();
+}
+
+static void Require(bool condition, string message)
+{
+    if (!condition)
+    {
+        throw new Exception(message);
+    }
+}
+
+foreach (var degrees in new[] { 0d, 27, -32, 89 })
+{
+    var angle = degrees * Math.PI / 180;
+    Require(InitialWallAlignment.TryFindRotation(Corner(angle), out var rotation),
+        $"Corner at {degrees}° was not detected.");
+    Require(Math.Abs(Math.Sin(2 * (angle + rotation))) <= Math.Sin(2 * Math.PI / 180),
+        $"Corner at {degrees}° was not aligned.");
+}
+
+var singleWall = Enumerable.Range(0, 41).Select(i => Rotate(1 + i * 0.05, 1, 0.3)).ToArray();
+var nonOrthogonal = Enumerable.Range(0, 41)
+    .SelectMany(i => new[] { Rotate(i * 0.05, 0, 0), Rotate(i * 0.05, 0, Math.PI / 3) }).ToArray();
+var separatedWalls = Enumerable.Range(0, 41)
+    .SelectMany(i => new[] { Rotate(i * 0.05, 0, 0.3), Rotate(3, 3 + i * 0.05, 0.3) }).ToArray();
+Require(!InitialWallAlignment.TryFindRotation(singleWall, out _), "A single wall is not a corner.");
+Require(!InitialWallAlignment.TryFindRotation(nonOrthogonal, out _), "A 60° corner is not a right angle.");
+Require(!InitialWallAlignment.TryFindRotation(separatedWalls, out _), "Separated walls are not a corner.");
+
+var random = new Random(41);
+var noisyCorner = Enumerable.Range(0, 41)
+    .SelectMany(i => new[]
+    {
+        Rotate(1 + i * 0.05, 1 + (random.NextDouble() - 0.5) * 0.02, 0.4),
+        Rotate(1 + (random.NextDouble() - 0.5) * 0.02, 1 + i * 0.05, 0.4)
+    }).ToArray();
+Require(InitialWallAlignment.TryFindRotation(noisyCorner, out var noisyRotation) &&
+    Math.Abs(noisyRotation + 0.4) < 2 * Math.PI / 180, "A noisy corner must be aligned.");
+
+// Walls lying on a bin edge are split in half when straight, so a tilted line used to score higher.
+foreach (var degrees in new[] { 7d, 23, 38, 61 })
+{
+    var noise = new Random(5);
+    var heading = degrees * Math.PI / 180;
+    var smallRoom = Enumerable.Range(0, 360).Select(ray =>
+    {
+        var local = ray * Math.PI / 180;
+        var x = Math.Cos(local + heading);
+        var y = Math.Sin(local + heading);
+        var distance = Math.Min((x > 0 ? 0.92 : -2.2) / x, (y > 0 ? 0.44 : -1.72) / y) +
+            (noise.NextDouble() - 0.5) * 0.03;
+        return new PointF((float)(distance * Math.Cos(local)), (float)(distance * Math.Sin(local)));
+    }).ToArray();
+    Require(InitialWallAlignment.TryFindRotation(smallRoom, out var rotation), $"Small room at {degrees}° was not detected.");
+    var tilt = Math.IEEERemainder(rotation - heading, Math.PI / 2) * 180 / Math.PI;
+    Require(Math.Abs(tilt) < 1, $"Small room at {degrees}° was left tilted by {tilt:F1}°.");
+}
+
+var simulator = new SlamSimulator();
+simulator.BeginExternalMapping();
+simulator.AddExternalScan(singleWall);
+Require(simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 0 &&
+    simulator.MapPoints.Count == 0 && simulator.CurrentScan.Count == singleWall.Length,
+    "A scan without a corner must not initialize the map.");
+simulator.AddExternalScan(Corner(27 * Math.PI / 180));
+Require(!simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 1 &&
+    simulator.MapPoints.Count > 0 && Math.Abs(simulator.EstimatedPose.Theta - 117 * Math.PI / 180) < Math.PI / 180,
+    "The first valid corner must initialize the map and robot heading together.");
+simulator.BeginExternalMapping();
+var roomScan = RoomScan(27 * Math.PI / 180);
+simulator.AddExternalScan(roomScan);
+Require(!simulator.IsAwaitingInitialAlignment &&
+    Math.Abs(simulator.EstimatedPose.Theta - 63 * Math.PI / 180) < 2 * Math.PI / 180,
+    "An ordered room scan must determine the sensor heading relative to the walls.");
+Require(simulator.CurrentScan.Zip(roomScan).All(pair =>
+    pair.First.X == pair.Second.X && pair.First.Y == -pair.Second.Y),
+    "The sensor scan must be reflected to match the mirrored map and robot pose.");
+Require(simulator.MapPoints.Count(point => Math.Abs(point.X - 1.5) < 0.051 ||
+    Math.Abs(point.X + 2.5) < 0.051 || Math.Abs(point.Y - 2) < 0.051 ||
+    Math.Abs(point.Y + 4) < 0.051) > simulator.MapPoints.Count * 0.9,
+    "The room walls must be rotated and then reflected vertically.");
+Require(simulator.MapPoints.Any(point => Math.Abs(point.Y - 2) < 0.051) &&
+    simulator.MapPoints.Any(point => Math.Abs(point.Y + 4) < 0.051),
+    "The top and bottom walls must exchange positions.");
+simulator.AddExternalScan(RoomScan(27 * Math.PI / 180));
+Require(simulator.ScanCount == 2 && double.IsFinite(simulator.LastMatchError) &&
+    Math.Abs(simulator.EstimatedPose.Theta - 63 * Math.PI / 180) < 2 * Math.PI / 180,
+    "Subsequent scans must retain the initialized frame.");
+var scanCount = simulator.ScanCount;
+foreach (var heading in new[] { 28.2, 31.7, 37.2, 48.8, 61.2, 88.6, 105.0 })
+{
+    simulator.AddExternalScan(RoomScan(heading * Math.PI / 180));
+    var expected = (90 - heading) * Math.PI / 180;
+    var difference = Math.Atan2(Math.Sin(simulator.EstimatedPose.Theta - expected),
+        Math.Cos(simulator.EstimatedPose.Theta - expected));
+    Require(Math.Abs(difference) < Math.PI / 180,
+        $"Heading {heading}° must remain aligned, got {simulator.EstimatedPose.Theta * 180 / Math.PI:F2}°.");
+}
+Require(simulator.ScanCount == scanCount + 7 &&
+    simulator.MapPoints.Count(point => Math.Abs(point.X - 1.5) < 0.1 ||
+        Math.Abs(point.X + 2.5) < 0.1 || Math.Abs(point.Y - 2) < 0.1 ||
+        Math.Abs(point.Y + 4) < 0.1) > simulator.MapPoints.Count * 0.9,
+    "Successive rotated scans must not tilt the mapped walls.");
+var partialScan = RoomScan(105 * Math.PI / 180).Take(20).ToArray();
+Require(!InitialWallAlignment.TryFindRotation(partialScan, out _),
+    "The partial scan must not contain a detectable corner.");
+var poseBeforeAmbiguousScan = simulator.EstimatedPose;
+var mapBeforeAmbiguousScan = simulator.MapPoints.ToArray();
+var countBeforeLocate = simulator.ScanCount;
+var pendingFix = simulator.LocateScan(RoomScan(61 * Math.PI / 180));
+Require(pendingFix.Found && simulator.ScanCount == countBeforeLocate &&
+    simulator.EstimatedPose == poseBeforeAmbiguousScan &&
+    simulator.MapPoints.SequenceEqual(mapBeforeAmbiguousScan),
+    "Locating a scan must not change the simulator, because it runs off the UI thread.");
+simulator.AddExternalScan(partialScan);
+Require(simulator.IsLocalizationLost && simulator.ScanCount == scanCount + 7 &&
+    simulator.EstimatedPose == poseBeforeAmbiguousScan &&
+    simulator.MapPoints.SequenceEqual(mapBeforeAmbiguousScan),
+    "A single straight wall is ambiguous and must not change the pose or the map.");
+simulator.AddExternalScan(RoomScan(105 * Math.PI / 180));
+Require(!simulator.IsLocalizationLost && simulator.ScanCount == scanCount + 8,
+    "Localization must recover with the next reliable scan.");
+
+// Physical displacement (x, 0) appears as (0, x) on the map.
+static PointF[] MovedRoomScan(double x, double heading) => Enumerable.Range(0, 360).Select(degrees =>
+{
+    var local = degrees * Math.PI / 180;
+    var c = Math.Cos(local + heading);
+    var s = Math.Sin(local + heading);
+    var distance = Math.Min(((c > 0 ? 2 : -4) - x) / c, (s > 0 ? 1.5 : -2.5) / s);
+    return new PointF((float)(distance * Math.Cos(local)), (float)(distance * Math.Sin(local)));
+}).ToArray();
+
+static double AngleError(double actual, double expected) =>
+    Math.Abs(Math.IEEERemainder(actual - expected, 2 * Math.PI));
+
+foreach (var (move, heading) in new[] { (0.3, 57d), (0.8, 27d), (0.8, 140d) })
+{
+    simulator.BeginExternalMapping();
+    simulator.AddExternalScan(roomScan);
+    var walls = simulator.MapPoints.ToArray();
+    simulator.AddExternalScan(MovedRoomScan(move, heading * Math.PI / 180));
+    var moved = simulator.EstimatedPose;
+    Require(!simulator.IsLocalizationLost && Math.Abs(moved.X) < 0.05 && Math.Abs(moved.Y - move) < 0.05 &&
+        AngleError(moved.Theta, (90 - heading) * Math.PI / 180) < Math.PI / 180,
+        $"The robot must adapt to a {move} m move at {heading}°, got {moved}.");
+    Require(walls.All(simulator.MapPoints.Contains) && simulator.MapPoints.Count < walls.Length + 30,
+        "A relocated robot must not move, erase or thicken mapped walls.");
+}
+
+// Most of the view is blocked by an object that does not line up with the walls.
+var blocked = MovedRoomScan(0, 27 * Math.PI / 180);
+for (var degrees = 0; degrees < 200; degrees++)
+{
+    var point = Rotate(0.8, (degrees % 100 - 50) * 0.012, degrees < 100 ? 0.9 : 2.4);
+    blocked[degrees] = point;
+}
+
+simulator.BeginExternalMapping();
+simulator.AddExternalScan(roomScan);
+var mapBeforeObject = simulator.MapPoints.ToArray();
+for (var i = 0; i < 4; i++)
+{
+    simulator.AddExternalScan(blocked);
+}
+
+Require(simulator.IsLocalizationLost && simulator.MapPoints.SequenceEqual(mapBeforeObject),
+    "An unreliable scan must never rotate, add or erase walls.");
+simulator.BeginExternalMapping();
+var detailedScan = Corner(0).Concat(new[] { new PointF(3, 2), new PointF(3.025f, 2) }).ToArray();
+simulator.AddExternalScan(detailedScan);
+var detailCells = simulator.CurrentScan.TakeLast(2).Select(point =>
+{
+    var theta = simulator.EstimatedPose.Theta;
+    var x = Math.Cos(theta) * point.X - Math.Sin(theta) * point.Y;
+    var y = Math.Sin(theta) * point.X + Math.Cos(theta) * point.Y;
+    return new PointF(
+        (float)(SlamSimulator.GridOriginX + Math.Round((x - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution) * SlamSimulator.GridResolution),
+        (float)(SlamSimulator.GridOriginY + Math.Round((y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution) * SlamSimulator.GridResolution));
+}).ToArray();
+Require(detailCells[0] != detailCells[1] && detailCells.All(simulator.MapPoints.Contains),
+    "Measurements 2.5 cm apart must occupy distinct map cells.");
+simulator.BeginExternalMapping();
+Require(simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 0 && simulator.MapPoints.Count == 0,
+    "Starting a new USB mapping session must reset the alignment.");
+simulator.Reset();
+Require(!simulator.IsAwaitingInitialAlignment, "Resetting the simulator must leave USB initialization.");
+foreach (var map in Enum.GetValues<SimulatedMap>())
+{
+    var mapSimulator = map is SimulatedMap.TwoRooms or SimulatedMap.OpenRoom or SimulatedMap.IslandRoom
+        ? simulator
+        : new SlamSimulator();
+    mapSimulator.LoadMap(map);
+    mapSimulator.Step();
+    Require(mapSimulator.ScanCount == 2 && mapSimulator.MapPoints.Count > 0 && !mapSimulator.IsAwaitingInitialAlignment,
+        $"Simulation mapping must continue normally for {map}.");
+}
+foreach (var map in new[] { SimulatedMap.CorridorRooms, SimulatedMap.Maze })
+{
+    var routeSimulator = new SlamSimulator();
+    routeSimulator.LoadMap(map);
+    var steps = 0;
+    while (!routeSimulator.IsComplete && steps < 2500)
+    {
+        routeSimulator.Step();
+        steps++;
+        Require(!routeSimulator.IsLocalizationLost,
+            $"The robot must stay localized while mapping {map} at step {steps}.");
+    }
+
+    Require(routeSimulator.IsComplete && routeSimulator.ScanCount > 1000,
+        $"The route for {map} must complete and cover the environment.");
+}
+for (var i = 0; i < 15; i++)
+{
+    simulator.Step();
+}
+Require(simulator.ScanCount == 17 && double.IsFinite(simulator.LastMatchError),
+    "Repeated simulated scans must remain usable with the finer grid.");
+simulator.LoadMap(SimulatedMap.TwoRooms);
+var preservedWalls = simulator.MapPoints.ToArray();
+var truePoseField = typeof(SlamSimulator).GetField("_truePose", BindingFlags.Instance | BindingFlags.NonPublic)
+    ?? throw new Exception("The simulated true pose is unavailable.");
+for (var i = 0; i < 100; i++)
+{
+    simulator.Step();
+    var truePose = (Pose2D)truePoseField.GetValue(simulator)!;
+    var headingError = Math.Abs(Math.Atan2(
+        Math.Sin(simulator.EstimatedPose.Theta - truePose.Theta),
+        Math.Cos(simulator.EstimatedPose.Theta - truePose.Theta)));
+    Require(!simulator.IsLocalizationLost && headingError < 1.5 * Math.PI / 180,
+        $"The simulator must localize the robot against the static map without rotating it: step {i}, " +
+        $"lost={simulator.IsLocalizationLost}, heading error={headingError * 180 / Math.PI:F2}°.");
+}
+Require(preservedWalls.All(simulator.MapPoints.Contains),
+    "The simulator must never remove walls already mapped.");
+
+// A temporary obstacle is confirmed while present, then removed by free beams after it moves away.
+static PointF MapToSensor(PointF mapPoint, Pose2D pose)
+{
+    var dx = mapPoint.X - pose.X;
+    var dy = mapPoint.Y - pose.Y;
+    var c = Math.Cos(pose.Theta);
+    var s = Math.Sin(pose.Theta);
+    return new PointF(
+        (float)(c * dx + s * dy),
+        (float)(s * dx - c * dy));
+}
+
+static bool NearPoint(PointF point, PointF center, double radius) =>
+    Math.Sqrt(Math.Pow(point.X - center.X, 2) + Math.Pow(point.Y - center.Y, 2)) <= radius;
+
+static bool IsRoomWall(PointF point) =>
+    Math.Abs(point.X - 1.5) < 0.06 || Math.Abs(point.X + 2.5) < 0.06 ||
+    Math.Abs(point.Y - 2) < 0.06 || Math.Abs(point.Y + 4) < 0.06;
+
+simulator.BeginExternalMapping();
+simulator.AddExternalScan(roomScan);
+Require(simulator.WallPoints.Count == 0 && simulator.TemporaryPoints.Count == simulator.MapPoints.Count &&
+    simulator.TemporaryPoints.Count > 0,
+    "The first scan must classify mapped cells as temporary obstacles.");
+var temporaryCenter = new PointF(0.7f, 0.9f);
+var temporaryMapPoints = Enumerable.Range(0, 12)
+    .Select(i =>
+    {
+        var angle = i * Math.PI * 2 / 12;
+        return new PointF(
+            (float)(temporaryCenter.X + 0.12 * Math.Cos(angle)),
+            (float)(temporaryCenter.Y + 0.12 * Math.Sin(angle)));
+    })
+    .ToArray();
+var initialPose = simulator.EstimatedPose;
+var scanWithTemporary = roomScan
+    .Concat(temporaryMapPoints.Select(point => MapToSensor(point, initialPose)))
+    .ToArray();
+for (var i = 0; i < 6; i++)
+{
+    simulator.AddExternalScan(scanWithTemporary);
+    Require(!simulator.IsLocalizationLost, "A temporary obstacle inside the room must not break localization.");
+}
+
+var wallsBeforeRemoval = simulator.WallPoints.Where(IsRoomWall).ToArray();
+Require(wallsBeforeRemoval.Length > 0, "Repeated scans must confirm the room walls.");
+Require(simulator.MapPoints.Any(point => NearPoint(point, temporaryCenter, 0.2)),
+    "The temporary obstacle must be mapped while it is present.");
+for (var i = 0; i < 12; i++)
+{
+    simulator.AddExternalScan(RoomScan((27 + i * 1.7) * Math.PI / 180));
+    Require(!simulator.IsLocalizationLost, "Removing a temporary obstacle must not break localization.");
+}
+
+Require(simulator.MapPoints.All(point => !NearPoint(point, temporaryCenter, 0.2)) &&
+    simulator.RemovedObstacleCells > 0,
+    "A temporary obstacle that moved away must be removed from the map.");
+Require(wallsBeforeRemoval.All(simulator.MapPoints.Contains) &&
+    wallsBeforeRemoval.All(simulator.WallPoints.Contains),
+    "Removing a temporary obstacle must not erase fixed walls.");
+
+var testDirectory = Path.Combine(Path.GetTempPath(), $"lidar-map-check-{Guid.NewGuid():N}");
+Directory.CreateDirectory(testDirectory);
+try
+{
+    const int oldWidth = 281;
+    var oldCells = new[] { 0, oldWidth - 1, 120 * oldWidth + 140, 240 * oldWidth, 241 * oldWidth - 1 };
+    var legacyMap = new SavedMap
+    {
+        Version = 1,
+        Environment = SimulatedMap.TwoRooms,
+        Pose = new Pose2D(0, 0, 0),
+        WallCells = oldCells,
+        LaserCells = oldCells,
+        Scan = [],
+        ScanCount = 1,
+        MatchError = null
+    };
+    var path = Path.Combine(testDirectory, "dois-comodos.json");
+    File.WriteAllText(path, JsonSerializer.Serialize(legacyMap));
+    var storage = new MapStorage(testDirectory);
+    var upgraded = storage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The legacy map was not loaded.");
+    var expectedWalls = oldCells.Select(index =>
+        index / oldWidth * 2 * SlamSimulator.GridWidth + index % oldWidth * 2).ToArray();
+    Require(upgraded.Version == MapStorage.CurrentVersion && upgraded.WallCells.SequenceEqual(expectedWalls) &&
+        upgraded.TemporaryCells.Length == 0,
+        "Legacy wall cells must retain their coordinates.");
+    Require(upgraded.LaserCells.Length == 13 && upgraded.LaserCells.Distinct().Count() == 13 &&
+        upgraded.LaserCells.All(index => index >= 0 && index < SlamSimulator.GridWidth * SlamSimulator.GridHeight) &&
+        expectedWalls.All(upgraded.LaserCells.Contains),
+        "Legacy free cells must cover the original area, including at the grid edges.");
+    simulator.LoadMap(SimulatedMap.TwoRooms);
+    simulator.RestoreMap(upgraded);
+    Require(simulator.MapPoints.Any(point => Math.Abs(point.X) < 0.001 && Math.Abs(point.Y) < 0.001),
+        "Restored legacy walls must remain in their original positions.");
+    storage.Save(upgraded);
+    var reloaded = storage.Load(SimulatedMap.TwoRooms);
+    Require(reloaded is not null && reloaded.WallCells.SequenceEqual(upgraded.WallCells) &&
+        reloaded.TemporaryCells.Length == 0 &&
+        reloaded.LaserCells.SequenceEqual(upgraded.LaserCells), "Upgraded maps must survive saving and reloading.");
+    var version2Map = legacyMap with
+    {
+        Version = 2,
+        WallCells = expectedWalls,
+        TemporaryCells = [],
+        LaserCells = upgraded.LaserCells
+    };
+    var version2Json = JsonSerializer.Serialize(version2Map).Replace("\"TemporaryCells\":[],", "");
+    File.WriteAllText(path, version2Json);
+    var loadedVersion2 = storage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The version 2 map was not loaded.");
+    Require(loadedVersion2.Version == MapStorage.CurrentVersion &&
+        loadedVersion2.WallCells.SequenceEqual(expectedWalls) && loadedVersion2.TemporaryCells.Length == 0,
+        "Version 2 maps without temporary cells must be upgraded.");
+    var wallCells = new[] { 100 * SlamSimulator.GridWidth + 100, 100 * SlamSimulator.GridWidth + 104 };
+    var temporaryCells = new[] { 120 * SlamSimulator.GridWidth + 200, 121 * SlamSimulator.GridWidth + 201 };
+    var mixedMap = legacyMap with
+    {
+        Version = MapStorage.CurrentVersion,
+        WallCells = wallCells,
+        TemporaryCells = temporaryCells,
+        LaserCells = [],
+        ScanCount = 2
+    };
+    storage.Save(mixedMap);
+    var loadedMixed = storage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The mixed map was not loaded.");
+    Require(loadedMixed.WallCells.SequenceEqual(wallCells) && loadedMixed.TemporaryCells.SequenceEqual(temporaryCells),
+        "Wall and temporary cells must survive saving and reloading.");
+    simulator.LoadMap(SimulatedMap.TwoRooms);
+    simulator.RestoreMap(loadedMixed);
+    Require(simulator.WallPoints.Count == wallCells.Length && simulator.TemporaryPoints.Count == temporaryCells.Length &&
+        simulator.MapPoints.Count == wallCells.Length + temporaryCells.Length,
+        "Restored maps must keep walls and temporary obstacles in separate layers.");
+    var resavedMixed = simulator.CreateSavedMap();
+    Require(resavedMixed.Version == MapStorage.CurrentVersion &&
+        resavedMixed.WallCells.SequenceEqual(wallCells) && resavedMixed.TemporaryCells.SequenceEqual(temporaryCells),
+        "Saving a completed map must keep walls and temporary obstacles in separate layers.");
+    try
+    {
+        storage.Save(mixedMap with { TemporaryCells = [wallCells[0], temporaryCells[1]] });
+        throw new Exception("Overlapping wall and temporary cells must be rejected.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+
+    File.WriteAllText(path, JsonSerializer.Serialize(legacyMap with { WallCells = [oldWidth * 241] }));
+    try
+    {
+        storage.Load(SimulatedMap.TwoRooms);
+        throw new Exception("Out-of-range legacy cells must be rejected.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+}
+finally
+{
+    Directory.Delete(testDirectory, recursive: true);
+}
+
+// Autonomous navigation: wire protocol and closed-loop driving of a virtual robot.
+foreach (var (command, wire) in new[]
+{
+    (RobotCommand.Forward, "FRENTE"),
+    (RobotCommand.TurnLeft, "ESQUERDA"),
+    (RobotCommand.TurnRight, "DIREITA"),
+    (RobotCommand.Back, "VOLTAR")
+})
+{
+    Require(RobotCommandProtocol.ToWire(command) == wire, $"Command {command} must be sent as {wire}.");
+}
+
+static PointF[] AutonomousRoomScan(double x, double y, double heading)
+{
+    (double X1, double Y1, double X2, double Y2)[] walls =
+    [
+        (-2.6, -2.1, 2.6, -2.1),
+        (2.6, -2.1, 2.6, 2.1),
+        (2.6, 2.1, -2.6, 2.1),
+        (-2.6, 2.1, -2.6, -2.1),
+        (-0.45, -0.7, 0.45, -0.7),
+        (0.45, -0.7, 0.45, 0.7),
+        (0.45, 0.7, -0.45, 0.7),
+        (-0.45, 0.7, -0.45, -0.7)
+    ];
+    var points = new List<PointF>(360);
+    for (var degrees = 0; degrees < 360; degrees++)
+    {
+        var local = degrees * Math.PI / 180;
+        var dx = Math.Cos(local + heading);
+        var dy = Math.Sin(local + heading);
+        var nearest = 6.5;
+        foreach (var wall in walls)
+        {
+            var segmentX = wall.X2 - wall.X1;
+            var segmentY = wall.Y2 - wall.Y1;
+            var offsetX = wall.X1 - x;
+            var offsetY = wall.Y1 - y;
+            var denominator = dx * segmentY - dy * segmentX;
+            if (Math.Abs(denominator) < 1e-9)
+            {
+                continue;
+            }
+
+            var rayDistance = (offsetX * segmentY - offsetY * segmentX) / denominator;
+            var segmentPosition = (offsetX * dy - offsetY * dx) / denominator;
+            if (rayDistance >= 0.08 && segmentPosition >= 0 && segmentPosition <= 1 && rayDistance < nearest)
+            {
+                nearest = rayDistance;
+            }
+        }
+
+        if (nearest < 6.5)
+        {
+            points.Add(new PointF((float)(nearest * Math.Cos(local)), (float)(nearest * Math.Sin(local))));
+        }
+    }
+
+    return points.ToArray();
+}
+
+const double robotStep = 0.12;
+const double robotTurn = 15 * Math.PI / 180;
+const double robotStartX = 1.1;
+const double robotStartY = -0.9;
+var robotX = robotStartX;
+var robotY = robotStartY;
+var robotHeading = 0d;
+var navigationSimulator = new SlamSimulator();
+navigationSimulator.BeginExternalMapping();
+var navigator = new AutonomousNavigator();
+navigator.Start();
+var issuedCommands = new List<RobotCommand>();
+var decisions = 0;
+while (navigator.IsActive && decisions < 2500)
+{
+    var scan = AutonomousRoomScan(robotX, robotY, robotHeading);
+    navigationSimulator.AddExternalScan(scan);
+    var command = navigator.Update(new NavigationInput(
+        navigationSimulator.EstimatedPose,
+        navigationSimulator.CurrentScan,
+        navigationSimulator.MapPoints,
+        navigationSimulator.LaserCells,
+        navigationSimulator.IsAwaitingInitialAlignment,
+        navigationSimulator.IsLocalizationLost));
+    if (command is RobotCommand robotCommand)
+    {
+        issuedCommands.Add(robotCommand);
+        switch (robotCommand)
+        {
+            case RobotCommand.Forward:
+                robotX += Math.Cos(robotHeading) * robotStep;
+                robotY += Math.Sin(robotHeading) * robotStep;
+                break;
+            case RobotCommand.Back:
+                robotX -= Math.Cos(robotHeading) * robotStep;
+                robotY -= Math.Sin(robotHeading) * robotStep;
+                break;
+            case RobotCommand.TurnLeft:
+                robotHeading += robotTurn;
+                break;
+            case RobotCommand.TurnRight:
+                robotHeading -= robotTurn;
+                break;
+        }
+
+        Require(Math.Sqrt(Math.Pow(robotX - robotStartX, 2) + Math.Pow(robotY - robotStartY, 2)) < 5,
+            "The virtual robot must stay inside the room.");
+        Require(robotX > -2.5 && robotX < 2.5 && robotY > -2.0 && robotY < 2.0,
+            $"The robot must keep clear of the outer walls, got ({robotX:F2}, {robotY:F2}) after {issuedCommands.Count} commands.");
+        Require(robotX < -0.55 || robotX > 0.55 || robotY < -0.8 || robotY > 0.8,
+            $"The robot must keep clear of the central obstacle, got ({robotX:F2}, {robotY:F2}) after {issuedCommands.Count} commands.");
+    }
+
+    decisions++;
+}
+
+Require(navigator.Phase == NavigationPhase.Completed,
+    $"Autonomous navigation must map the room and return to the origin, ended as {navigator.Phase} " +
+    $"('{navigator.Status}') after {issuedCommands.Count} commands.");
+var returnedDistance = Math.Sqrt(Math.Pow(robotX - robotStartX, 2) + Math.Pow(robotY - robotStartY, 2));
+Require(returnedDistance <= 0.35,
+    $"The robot must return to the point of origin, distance was {returnedDistance:F2} m.");
+Require(issuedCommands.Count(command => command == RobotCommand.Forward) > 20,
+    "Autonomous navigation must drive the robot around the room.");
+Require(issuedCommands.Contains(RobotCommand.TurnLeft) && issuedCommands.Contains(RobotCommand.TurnRight),
+    "Autonomous navigation must turn to both sides while exploring.");
+Require(navigationSimulator.LaserCells.Count > 10000,
+    $"Autonomous navigation must map the room, only {navigationSimulator.LaserCells.Count} free cells were seen.");
+
+// A robot that never moves must fall back to VOLTAR and then be aborted instead of looping forever.
+var stalledSimulator = new SlamSimulator();
+stalledSimulator.BeginExternalMapping();
+stalledSimulator.AddExternalScan(AutonomousRoomScan(robotStartX, robotStartY, 0));
+var stalledNavigator = new AutonomousNavigator();
+stalledNavigator.Start();
+var stalledCommands = new List<RobotCommand>();
+for (var i = 0; i < 60 && stalledNavigator.IsActive; i++)
+{
+    var command = stalledNavigator.Update(new NavigationInput(
+        stalledSimulator.EstimatedPose,
+        stalledSimulator.CurrentScan,
+        stalledSimulator.MapPoints,
+        stalledSimulator.LaserCells,
+        stalledSimulator.IsAwaitingInitialAlignment,
+        stalledSimulator.IsLocalizationLost));
+    if (command is RobotCommand stalledCommand)
+    {
+        stalledCommands.Add(stalledCommand);
+    }
+}
+
+Require(stalledCommands.Contains(RobotCommand.Back) && stalledNavigator.Phase == NavigationPhase.Aborted,
+    $"A robot that does not answer must trigger VOLTAR and abort, phase {stalledNavigator.Phase}.");
+
+Console.WriteLine("Initial alignment checks passed.");
+

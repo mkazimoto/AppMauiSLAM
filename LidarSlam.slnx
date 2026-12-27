@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LidarSlam.App/LidarSlam.App.csproj" />
+    <Project Path="src/LidarSlam.Core/LidarSlam.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LidarSlam.Tests/LidarSlam.Tests.csproj" />
+  </Folder>
+  <Folder Name="/verification/">
+    <Project Path="verification/InitialAlignmentChecks.csproj" />
+    <Project Path="verification/PerformanceProbe/PerformanceProbe.csproj" />
+  </Folder>
+</Solution>
