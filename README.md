@@ -1,5 +1,7 @@
 # LDS-01RR | Mapeamento SLAM 2D (Android)
 
+<img width="720" height="1600" alt="Screenshot_20261226_235752" src="https://github.com/user-attachments/assets/6117fe11-ad57-4c54-a4e0-a20d6d7ad16d" />
+
 Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de um robô com varreduras LIDAR sintéticas ou recebidas de um ESP32 via USB OTG. A interface, o protocolo serial e os algoritmos foram migrados do aplicativo Windows Forms `AppWinFormsSLAM`.
 
 ## Requisitos
