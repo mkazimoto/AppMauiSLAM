@@ -14,6 +14,8 @@ internal interface IScreenAwakeService
     void SetAwake(bool awake);
 }
 
+internal sealed record UsbDevicesChangedMessage;
+
 internal sealed class DialogService : IDialogService
 {
     public Task ShowAlertAsync(string title, string message) =>

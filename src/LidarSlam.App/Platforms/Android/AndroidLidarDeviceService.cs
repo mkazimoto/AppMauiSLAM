@@ -9,6 +9,15 @@ namespace LidarSlam.App.Platforms.Android;
 
 internal sealed class AndroidLidarDeviceService : ILidarDeviceService
 {
+    private const int EspressifVendorId = 0x303A;
+    private const int EspressifUsbSerialJtagProductId = 0x1001;
+    private const int EspressifUsbOtgProductId = 0x0002;
+    private const int QinhengVendorId = 0x1A86;
+    private const int QinhengCh341ProductId = 0x5523;
+    private const int UsbClassCommunications = 2;
+    private const int UsbClassCdcData = 10;
+    private const int UsbSubclassAcm = 2;
+
     private readonly Context _applicationContext = Microsoft.Maui.ApplicationModel.Platform.AppContext;
     private readonly Dictionary<string, UsbSerialPort> _ports = [];
     private readonly object _sync = new();
@@ -20,12 +29,11 @@ internal sealed class AndroidLidarDeviceService : ILidarDeviceService
             try
             {
                 var manager = GetUsbManager();
-                var prober = new UsbSerialProber(UsbSerialProber.DefaultProbeTable);
                 var devices = new List<LidarDeviceInfo>();
                 lock (_sync)
                 {
                     _ports.Clear();
-                    foreach (var driver in prober.FindAllDrivers(manager))
+                    foreach (var driver in FindSupportedDrivers(manager))
                     {
                         foreach (var port in driver.Ports)
                         {
@@ -108,6 +116,103 @@ internal sealed class AndroidLidarDeviceService : ILidarDeviceService
     private UsbManager GetUsbManager() =>
         _applicationContext.GetSystemService(Context.UsbService) as UsbManager
         ?? throw new InvalidOperationException("USB Host não está disponível neste dispositivo.");
+
+    private static List<IUsbSerialDriver> FindSupportedDrivers(UsbManager manager)
+    {
+        var prober = new UsbSerialProber(CreateProbeTable());
+        var drivers = prober.FindAllDrivers(manager);
+        var probed = new HashSet<string>(
+            drivers.Select(driver => driver.Device.DeviceName),
+            StringComparer.Ordinal);
+        var attached = manager.DeviceList;
+        if (attached is null)
+        {
+            return drivers;
+        }
+
+        foreach (var device in attached.Values)
+        {
+            if (!probed.Contains(device.DeviceName) && SupportsCdcAcm(device))
+            {
+                drivers.Add(new CdcAcmSerialDriver(device));
+            }
+        }
+
+        return drivers;
+    }
+
+    private static ProbeTable CreateProbeTable()
+    {
+        var table = UsbSerialProber.DefaultProbeTable;
+        table.AddProduct(EspressifVendorId, EspressifUsbSerialJtagProductId, typeof(CdcAcmSerialDriver));
+        table.AddProduct(EspressifVendorId, EspressifUsbOtgProductId, typeof(CdcAcmSerialDriver));
+        table.AddProduct(QinhengVendorId, QinhengCh341ProductId, typeof(Ch34xSerialDriver));
+        return table;
+    }
+
+    private static bool SupportsCdcAcm(UsbDevice device)
+    {
+        if (device.InterfaceCount == 0)
+        {
+            return false;
+        }
+
+        var first = device.GetInterface(0);
+        if (!IsAcmControlInterface(first))
+        {
+            return false;
+        }
+
+        if (device.InterfaceCount == 1)
+        {
+            return HasAcmEndpoints(first);
+        }
+
+        var data = device.GetInterface(1);
+        if (first.EndpointCount < 1 || (int)data.InterfaceClass != UsbClassCdcData || data.EndpointCount < 2)
+        {
+            return false;
+        }
+
+        var write = data.GetEndpoint(0);
+        var read = data.GetEndpoint(1);
+        return write?.Type == UsbAddressing.XferBulk && write.Direction == UsbAddressing.Out &&
+               read?.Type == UsbAddressing.XferBulk && read.Direction == UsbAddressing.In;
+    }
+
+    private static bool IsAcmControlInterface(UsbInterface usbInterface) =>
+        (int)usbInterface.InterfaceClass == UsbClassCommunications &&
+        (int)usbInterface.InterfaceSubclass == UsbSubclassAcm;
+
+    private static bool HasAcmEndpoints(UsbInterface usbInterface)
+    {
+        var hasInterruptIn = false;
+        var hasBulkIn = false;
+        var hasBulkOut = false;
+        for (var index = 0; index < usbInterface.EndpointCount; index++)
+        {
+            var endpoint = usbInterface.GetEndpoint(index);
+            if (endpoint is null)
+            {
+                continue;
+            }
+
+            if (endpoint.Type == UsbAddressing.XferInterrupt && endpoint.Direction == UsbAddressing.In)
+            {
+                hasInterruptIn = true;
+            }
+            else if (endpoint.Type == UsbAddressing.XferBulk && endpoint.Direction == UsbAddressing.In)
+            {
+                hasBulkIn = true;
+            }
+            else if (endpoint.Type == UsbAddressing.XferBulk && endpoint.Direction == UsbAddressing.Out)
+            {
+                hasBulkOut = true;
+            }
+        }
+
+        return hasInterruptIn && hasBulkIn && hasBulkOut;
+    }
 
     private static string CreateId(UsbDevice device, UsbSerialPort port) =>
         $"{device.VendorId:X4}|{device.ProductId:X4}|{device.DeviceName}|{port.PortNumber}";

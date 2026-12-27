@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Messaging;
 using LidarSlam.App.Services;
 using LidarSlam.Core;
 using Microsoft.Maui.ApplicationModel;
@@ -94,6 +95,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         _controller.StateChanged += OnControllerStateChanged;
         _controller.NotificationRequested += OnNotificationRequested;
+        WeakReferenceMessenger.Default.Register<UsbDevicesChangedMessage>(this, static (recipient, message) =>
+        {
+            var viewModel = (MainViewModel)recipient;
+            if (viewModel._initialized)
+            {
+                _ = viewModel.RefreshDevicesAsync();
+            }
+        });
     }
 
     internal event Action<MapScene, bool>? SceneChanged;
@@ -324,6 +333,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _controller.StateChanged -= OnControllerStateChanged;
         _controller.NotificationRequested -= OnNotificationRequested;
+        WeakReferenceMessenger.Default.Unregister<UsbDevicesChangedMessage>(this);
         _timer?.Stop();
         _animationTimer?.Stop();
         _screenAwake.SetAwake(false);

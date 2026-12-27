@@ -10,7 +10,7 @@ Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de
 - Workload MAUI para Android (`dotnet workload install maui-android`).
 - Android SDK 36.
 - Dispositivo Android com suporte a USB Host (`android.hardware.usb.host`) e cabo/adaptador OTG para usar o ESP32.
-- Para validação real do USB, um ESP32 com chip serial compatível (CDC ACM, CP210x, CH34x, FTDI, Prolific ou STM32) e o LDS-01RR conectado ao firmware.
+- Para validação real do USB, um ESP32 com chip serial compatível (CDC ACM — incluindo o USB nativo dos ESP32-S2/S3/C3 —, CP210x, CH340/CH341, FTDI, Prolific ou STM32) e o LDS-01RR conectado ao firmware. Placas com dois conectores USB (como o ESP32-S3 DevKitC) devem usar a porta conectada ao chip serial (UART) ou a porta USB nativa, desde que o firmware habilite o USB Serial/JTAG; cabos somente de carga e adaptadores OTG sem suporte a dados não enumeram o dispositivo.
 
 Não há suporte a Windows, iOS ou MacCatalyst nesta migração. O emulador Android serve para testar o simulador, mas não valida o USB Host físico.
 
@@ -30,9 +30,10 @@ Com um dispositivo Android conectado e depuração USB habilitada:
 dotnet build .\src\LidarSlam.App\LidarSlam.App.csproj -t:Run -f net10.0-android
 ```
 
-Também é possível instalar o APK diretamente:
+Também é possível gerar um APK autônomo (com os assemblies embutidos, sem depender de Fast Deployment) e instalá-lo diretamente:
 
 ```powershell
+dotnet build .\src\LidarSlam.App\LidarSlam.App.csproj -f net10.0-android -p:EmbedAssembliesIntoApk=true
 adb install -r .\src\LidarSlam.App\bin\Debug\net10.0-android\com.mkazimoto.lidarslam-Signed.apk
 ```
 
@@ -61,7 +62,7 @@ dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe
 - **Iniciar / Pausar / Continuar**: inicia, pausa ou retoma a simulação. Após a conclusão, o botão fica desabilitado como **Concluído**.
 - **Reiniciar**: apaga o mapa salvo do ambiente selecionado e reinicia a posição, a rota e o mapa.
 - **Mapa**: escolhe um dos cinco ambientes internos. Ao trocar de ambiente, o mapa concluído salvo é restaurado, se existir; um mapeamento incompleto é descartado.
-- **USB e baud**: lista os dispositivos USB compatíveis encontrados, permite atualizar a lista e selecionar `115200`, `230400`, `460800` ou `921600` baud.
+- **USB e baud**: lista os dispositivos USB compatíveis encontrados, atualiza a lista automaticamente ao conectar/desconectar o cabo (e manualmente pelo botão **Atualizar**) e permite selecionar `115200`, `230400`, `460800` ou `921600` baud.
 - **Conectar ESP32 via USB**: solicita permissão de acesso ao USB, interrompe o simulador e adiciona cada varredura recebida ao mapa. O dispositivo e a velocidade usados são salvos. **Desconectar** retorna ao simulador e reinicia o mapa de demonstração.
 - **Navegação autônoma**: com o ESP32 conectado, inicia a exploração por fronteiras e o retorno à origem. A navegação pausa quando a localização é perdida e para se o robô não responder ou não houver rota livre até a origem.
 - **Comandos manuais**: **Frente**, **Girar para Esquerda**, **Girar para Direita** e **Voltar** enviam um passo discreto ao firmware. Ficam desabilitados durante a navegação autônoma.

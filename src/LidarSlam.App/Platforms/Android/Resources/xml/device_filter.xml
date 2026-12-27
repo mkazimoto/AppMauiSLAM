@@ -26,7 +26,11 @@
 	<usb-device vendor-id="6790" product-id="29987" />
 	<usb-device vendor-id="6790" product-id="21972" />
 
+	<!-- Espressif ESP32-S2/S3/C3 USB nativo (USB Serial/JTAG e USB OTG) -->
+	<usb-device vendor-id="12346" />
+
 	<!-- CDC ACM -->
+	<usb-device class="2" subclass="2" />
 	<usb-device vendor-id="9025" />
 	<usb-device vendor-id="5824" product-id="1155" />
 	<usb-device vendor-id="1003" product-id="8260" />
