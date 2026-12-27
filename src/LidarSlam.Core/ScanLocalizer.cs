@@ -25,6 +25,13 @@ internal static class ScanLocalizer
     private const double SymmetryCostTolerance = 0.0005;
     private static readonly int FullRotationSteps = (int)Math.Round(2 * Math.PI / AngleStep);
 
+    // Tracking runs on the UI thread while USB scans locate on a worker thread, so the scratch stays per thread.
+    [ThreadStatic]
+    private static SearchScratch? t_scratch;
+
+    [ThreadStatic]
+    private static PointF[]? t_samples;
+
     // The map is never changed here: the pose must fit the walls, not the other way around.
     public static bool TryLocate(
         IReadOnlyList<PointF> scan, Pose2D previous, double[] distances, out Pose2D pose, out double error)
@@ -38,18 +45,19 @@ internal static class ScanLocalizer
 
         var stride = (scan.Count + MaximumSamples - 1) / MaximumSamples;
         var sampleCount = (scan.Count + stride - 1) / stride;
-        var samples = new PointF[sampleCount];
+        var samples = t_samples ??= new PointF[MaximumSamples];
         for (var i = 0; i < sampleCount; i++)
         {
             samples[i] = scan[i * stride];
         }
 
-        var scratch = new SearchScratch(sampleCount);
+        var scratch = t_scratch ??= new SearchScratch();
         var angles = scratch.Angles;
 
         // Tracking looks near the previous heading first, so the corner search only runs when needed.
         var localCount = BuildLocalAngles(previous.Theta, angles);
-        if (TrySearch(samples, previous, distances, angles.AsSpan(0, localCount), scratch, out pose, out error))
+        if (TrySearch(
+                samples, sampleCount, previous, distances, angles.AsSpan(0, localCount), scratch, out pose, out error))
         {
             return true;
         }
@@ -57,7 +65,9 @@ internal static class ScanLocalizer
         if (InitialWallAlignment.TryFindRotation(scan, out var rotation))
         {
             var alignedCount = BuildAlignedAngles(rotation, angles);
-            if (TrySearch(samples, previous, distances, angles.AsSpan(0, alignedCount), scratch, out pose, out error))
+            if (TrySearch(
+                    samples, sampleCount, previous, distances, angles.AsSpan(0, alignedCount), scratch,
+                    out pose, out error))
             {
                 return true;
             }
@@ -68,7 +78,9 @@ internal static class ScanLocalizer
             angles[step] = previous.Theta + step * AngleStep;
         }
 
-        return TrySearch(samples, previous, distances, angles.AsSpan(0, FullRotationSteps), scratch, out pose, out error);
+        return TrySearch(
+            samples, sampleCount, previous, distances, angles.AsSpan(0, FullRotationSteps), scratch,
+            out pose, out error);
     }
 
     private static int BuildLocalAngles(double previousTheta, double[] angles)
@@ -99,8 +111,8 @@ internal static class ScanLocalizer
     }
 
     private static bool TrySearch(
-        PointF[] samples, Pose2D previous, double[] distances, ReadOnlySpan<double> angles, SearchScratch scratch,
-        out Pose2D pose, out double error)
+        PointF[] samples, int sampleCount, Pose2D previous, double[] distances, ReadOnlySpan<double> angles,
+        SearchScratch scratch, out Pose2D pose, out double error)
     {
         pose = previous;
         error = double.NaN;
@@ -109,7 +121,6 @@ internal static class ScanLocalizer
         var cellsPerStep = (int)Math.Round(SearchStep / SlamSimulator.GridResolution);
         var cellX = scratch.CellX;
         var cellY = scratch.CellY;
-        var sampleCount = samples.Length;
         Array.Clear(scratch.QuadrantCounts);
 
         foreach (var angle in angles)
@@ -126,7 +137,8 @@ internal static class ScanLocalizer
 
             var theta = Wrap(angle);
             var quadrant = QuadrantOf(theta, previous.Theta);
-            OfferCandidate(cellX, cellY, 0, 0, new Pose2D(previous.X, previous.Y, theta), distances, scratch, quadrant);
+            OfferCandidate(
+                cellX, cellY, sampleCount, 0, 0, new Pose2D(previous.X, previous.Y, theta), distances, scratch, quadrant);
             for (var x = -steps; x <= steps; x++)
             {
                 for (var y = -steps; y <= steps; y++)
@@ -137,7 +149,7 @@ internal static class ScanLocalizer
                     }
 
                     OfferCandidate(
-                        cellX, cellY, x * cellsPerStep, y * cellsPerStep,
+                        cellX, cellY, sampleCount, x * cellsPerStep, y * cellsPerStep,
                         new Pose2D(previous.X + x * SearchStep, previous.Y + y * SearchStep, theta),
                         distances, scratch, quadrant);
                 }
@@ -153,7 +165,7 @@ internal static class ScanLocalizer
             var count = Math.Min(scratch.QuadrantCounts[quadrant], CandidatesPerQuadrant);
             for (var i = 0; i < count; i++)
             {
-                refined[refinedCount++] = Refine(samples, pool[i], distances, scratch);
+                refined[refinedCount++] = Refine(samples, sampleCount, pool[i], distances, scratch);
             }
         }
 
@@ -212,19 +224,18 @@ internal static class ScanLocalizer
     }
 
     private static void OfferCandidate(
-        int[] cellX, int[] cellY, int offsetX, int offsetY, Pose2D pose, double[] distances,
+        int[] cellX, int[] cellY, int sampleCount, int offsetX, int offsetY, Pose2D pose, double[] distances,
         SearchScratch scratch, int quadrant)
     {
         var pool = scratch.QuadrantPool[quadrant];
         var count = scratch.QuadrantCounts[quadrant];
         var bound = count >= CandidatesPerQuadrant
-            ? pool[CandidatesPerQuadrant - 1].Cost * cellX.Length
+            ? pool[CandidatesPerQuadrant - 1].Cost * sampleCount
             : double.PositiveInfinity;
 
         var cost = 0d;
         var inliers = 0;
-        var length = cellX.Length;
-        for (var i = 0; i < length; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
             var x = cellX[i] + offsetX;
             var y = cellY[i] + offsetY;
@@ -244,7 +255,7 @@ internal static class ScanLocalizer
             }
         }
 
-        InsertCandidate(scratch, quadrant, new Candidate(pose, cost / length, (double)inliers / length));
+        InsertCandidate(scratch, quadrant, new Candidate(pose, cost / sampleCount, (double)inliers / sampleCount));
     }
 
     private static void InsertCandidate(SearchScratch scratch, int quadrant, Candidate candidate)
@@ -302,12 +313,12 @@ internal static class ScanLocalizer
         scratch.QuadrantCounts[quadrant] = kept;
     }
 
-    private static Candidate Refine(PointF[] samples, Candidate start, double[] distances, SearchScratch scratch)
+    private static Candidate Refine(
+        PointF[] samples, int sampleCount, Candidate start, double[] distances, SearchScratch scratch)
     {
         var best = start;
         var cellX = scratch.CellX;
         var cellY = scratch.CellY;
-        var sampleCount = samples.Length;
         for (var angle = -RefineAngleSteps; angle <= RefineAngleSteps; angle++)
         {
             var theta = Wrap(start.Pose.Theta + angle * AngleStep / 4);
@@ -328,7 +339,7 @@ internal static class ScanLocalizer
                         start.Pose.X + x * SlamSimulator.GridResolution,
                         start.Pose.Y + y * SlamSimulator.GridResolution,
                         theta);
-                    var candidate = Evaluate(cellX, cellY, x, y, pose, distances);
+                    var candidate = Evaluate(cellX, cellY, sampleCount, x, y, pose, distances);
                     if (candidate.Cost < best.Cost)
                     {
                         best = candidate;
@@ -341,12 +352,11 @@ internal static class ScanLocalizer
     }
 
     private static Candidate Evaluate(
-        int[] cellX, int[] cellY, int offsetX, int offsetY, Pose2D pose, double[] distances)
+        int[] cellX, int[] cellY, int sampleCount, int offsetX, int offsetY, Pose2D pose, double[] distances)
     {
         var cost = 0d;
         var inliers = 0;
-        var length = cellX.Length;
-        for (var i = 0; i < length; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
             var x = cellX[i] + offsetX;
             var y = cellY[i] + offsetY;
@@ -360,7 +370,7 @@ internal static class ScanLocalizer
             }
         }
 
-        return new Candidate(pose, cost / length, (double)inliers / length);
+        return new Candidate(pose, cost / sampleCount, (double)inliers / sampleCount);
     }
 
     private static int ToCell(double value, double origin) =>
@@ -387,10 +397,10 @@ internal static class ScanLocalizer
 
     private sealed class SearchScratch
     {
-        public SearchScratch(int sampleCount)
+        public SearchScratch()
         {
-            CellX = new int[sampleCount];
-            CellY = new int[sampleCount];
+            CellX = new int[MaximumSamples];
+            CellY = new int[MaximumSamples];
             for (var quadrant = 0; quadrant < QuadrantPool.Length; quadrant++)
             {
                 QuadrantPool[quadrant] = new Candidate[QuadrantPoolSize];

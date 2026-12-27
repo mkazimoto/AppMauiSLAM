@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 
 namespace LidarSlam.Core;
@@ -127,13 +128,44 @@ internal sealed class MapStorage
             saved.Pose.Y > SlamSimulator.GridOriginY + (SlamSimulator.GridHeight - 1) * SlamSimulator.GridResolution ||
             Math.Abs(saved.Pose.Theta) > Math.PI ||
             (saved.MatchError is double error && (!double.IsFinite(error) || error < 0)) ||
-            saved.Scan.Any(point => !float.IsFinite(point.X) || !float.IsFinite(point.Y) ||
-                                    Math.Abs(point.X) > 7.5f || Math.Abs(point.Y) > 7.5f) ||
-            !ValidCells(saved.WallCells, cellCount) || !ValidCells(saved.TemporaryCells, cellCount) ||
-            !ValidCells(saved.LaserCells, cellCount) || Overlaps(saved.WallCells, saved.TemporaryCells))
+            !ValidScan(saved.Scan))
         {
             throw new InvalidDataException("O arquivo do mapa contém dados inválidos ou incompatíveis.");
         }
+
+        var stamps = ArrayPool<int>.Shared.Rent(cellCount);
+        try
+        {
+            Array.Clear(stamps, 0, cellCount);
+            if (!ValidCells(saved.WallCells, cellCount, stamps, WallStamp) ||
+                !ValidCells(saved.TemporaryCells, cellCount, stamps, TemporaryStamp) ||
+                !ValidCells(saved.LaserCells, cellCount, stamps, LaserStamp))
+            {
+                throw new InvalidDataException("O arquivo do mapa contém dados inválidos ou incompatíveis.");
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(stamps);
+        }
+    }
+
+    private const int WallStamp = 1;
+    private const int TemporaryStamp = 2;
+    private const int LaserStamp = 3;
+
+    private static bool ValidScan(SavedPoint[] scan)
+    {
+        foreach (var point in scan)
+        {
+            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) ||
+                Math.Abs(point.X) > 7.5f || Math.Abs(point.Y) > 7.5f)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static SavedMap UpgradeLegacyMap(SavedMap saved)
@@ -168,18 +200,25 @@ internal sealed class MapStorage
     private static int ConvertLegacyCell(int index) =>
         index / LegacyGridWidth * 2 * SlamSimulator.GridWidth + index % LegacyGridWidth * 2;
 
-    private static bool ValidCells(int[] cells, int cellCount) =>
-        cells.All(cell => cell >= 0 && cell < cellCount) && cells.Distinct().Count() == cells.Length;
-
-    private static bool Overlaps(int[] first, int[] second)
+    private static bool ValidCells(int[] cells, int cellCount, int[] stamps, int stamp)
     {
-        if (first.Length == 0 || second.Length == 0)
+        foreach (var cell in cells)
         {
-            return false;
+            if (cell < 0 || cell >= cellCount)
+            {
+                return false;
+            }
+
+            var existing = stamps[cell];
+            if (existing == stamp || (stamp == TemporaryStamp && existing == WallStamp))
+            {
+                return false;
+            }
+
+            stamps[cell] = stamp;
         }
 
-        var cells = new HashSet<int>(first);
-        return second.Any(cells.Contains);
+        return true;
     }
 }
 

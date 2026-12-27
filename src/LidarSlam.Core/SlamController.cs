@@ -352,16 +352,19 @@ internal sealed class SlamController : IDisposable
                 }
 
                 Simulator.ApplyScan(fix);
+                if (_navigator.IsActive)
+                {
+                    // Navigation updates the status and raises StateChanged once for the scan.
+                    UpdateAutonomousNavigation(session);
+                    return;
+                }
+
                 InputStatus = Simulator.IsAwaitingInitialAlignment
                     ? $"USB: aguardando canto de 90° ({scan.Count} pontos)"
                     : Simulator.IsLocalizationLost
                     ? $"USB: varredura ignorada ({scan.Count} pontos)"
                     : $"USB: varredura recebida ({scan.Count} pontos)";
                 StateChanged?.Invoke();
-                if (_navigator.IsActive)
-                {
-                    UpdateAutonomousNavigation(session);
-                }
             }
             finally
             {

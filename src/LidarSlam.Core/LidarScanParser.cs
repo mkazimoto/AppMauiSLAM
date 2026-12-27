@@ -7,8 +7,9 @@ internal sealed class LidarScanParser
 {
     private const double MaxRangeMillimeters = 6500;
     private const int MaxLineLength = 256;
-    private readonly System.Text.StringBuilder _buffer = new();
+    private readonly char[] _line = new char[MaxLineLength];
     private readonly List<PointF> _scan = [];
+    private int _lineLength;
     private double? _previousAngle;
     private bool _discardingLine;
 
@@ -29,43 +30,46 @@ internal sealed class LidarScanParser
         {
             if (!_discardingLine)
             {
-                ProcessLine(_buffer.ToString().Trim());
+                ProcessLine(_line.AsSpan(0, _lineLength));
             }
 
-            _buffer.Clear();
+            _lineLength = 0;
             _discardingLine = false;
         }
         else if (_discardingLine)
         {
             return;
         }
-        else if (_buffer.Length < MaxLineLength)
+        else if (_lineLength < MaxLineLength)
         {
-            _buffer.Append(character);
+            _line[_lineLength++] = character;
         }
         else
         {
-            _buffer.Clear();
+            _lineLength = 0;
             _discardingLine = true;
             ProtocolError?.Invoke("linha excede 256 caracteres");
         }
     }
 
-    private void ProcessLine(string line)
+    private void ProcessLine(ReadOnlySpan<char> line)
     {
-        if (line.Length == 0)
+        line = line.Trim();
+        if (line.IsEmpty)
         {
             return;
         }
 
-        var fields = line.Split([',', ':']);
-        if (fields.Length != 2 ||
-            !double.TryParse(fields[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var angle) ||
-            !double.TryParse(fields[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var distanceMillimeters) ||
+        var separator = line.IndexOfAny(',', ':');
+        if (separator < 0 ||
+            line[(separator + 1)..].IndexOfAny(',', ':') >= 0 ||
+            !double.TryParse(line[..separator], NumberStyles.Float, CultureInfo.InvariantCulture, out var angle) ||
+            !double.TryParse(
+                line[(separator + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var distanceMillimeters) ||
             !double.IsFinite(angle) || !double.IsFinite(distanceMillimeters) ||
             angle < 0 || angle >= 360)
         {
-            ProtocolError?.Invoke($"'{line}' (esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
+            ProtocolError?.Invoke($"'{line.ToString()}' (esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
             return;
         }
 

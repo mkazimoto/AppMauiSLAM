@@ -14,6 +14,13 @@ internal static class InitialWallAlignment
     private const double RefineStep = Math.PI / 720;
     private const double RefineBin = 0.03;
 
+    // Fallback alignment and initial alignment can run on the UI thread or on worker threads.
+    [ThreadStatic]
+    private static SearchScratch? t_scratch;
+
+    [ThreadStatic]
+    private static PointF[]? t_samples;
+
     public static bool TryFindRotation(IReadOnlyList<PointF> points, out double rotation)
     {
         rotation = 0;
@@ -24,13 +31,14 @@ internal static class InitialWallAlignment
 
         var stride = Math.Max(1, (points.Count + MaximumSamples - 1) / MaximumSamples);
         var sampleCount = (points.Count + stride - 1) / stride;
-        var sampled = new PointF[sampleCount];
+        var sampled = t_samples ??= new PointF[MaximumSamples];
         for (var i = 0; i < sampleCount; i++)
         {
             sampled[i] = points[i * stride];
         }
 
-        var scratch = new SearchScratch(sampled);
+        var scratch = t_scratch ??= new SearchScratch();
+        scratch.Prepare(sampled, sampleCount);
         var bestScore = 0;
         var bestError = double.PositiveInfinity;
         for (var step = 0; step < AngleSteps; step++)
@@ -145,84 +153,110 @@ internal static class InitialWallAlignment
 
     private sealed class SearchScratch
     {
-        private readonly int _offset;
-        private readonly int _refineOffset;
-        private readonly double[] _rotatedX;
-        private readonly double[] _rotatedY;
-        private readonly double[] _columns;
-        private readonly double[] _rows;
-        private readonly bool[] _columnPresent;
-        private readonly bool[] _rowPresent;
-        private readonly int[] _columnTouched;
-        private readonly int[] _rowTouched;
+        private int _offset;
+        private int _refineOffset;
+        private int _sampleCount;
+        private double[] _rotatedX = [];
+        private double[] _rotatedY = [];
+        private double[] _columns = [];
+        private double[] _rows = [];
+        private bool[] _columnPresent = [];
+        private bool[] _rowPresent = [];
+        private int[] _columnTouched = [];
+        private int[] _rowTouched = [];
         private readonly List<double> _positions = new(MaximumSamples);
         private int _columnTouchedCount;
         private int _rowTouchedCount;
         private int _angleStamp;
 
-        public SearchScratch(PointF[] sampled)
+        public void Prepare(PointF[] sampled, int sampleCount)
         {
+            _sampleCount = sampleCount;
+            ClearTouched();
+            if (_rotatedX.Length < sampleCount)
+            {
+                _rotatedX = new double[sampleCount];
+                _rotatedY = new double[sampleCount];
+            }
+
             var maxAbs = 0d;
-            for (var i = 0; i < sampled.Length; i++)
+            for (var i = 0; i < sampleCount; i++)
             {
                 maxAbs = Math.Max(maxAbs, Math.Max(Math.Abs(sampled[i].X), Math.Abs(sampled[i].Y)));
             }
 
-            _rotatedX = new double[sampled.Length];
-            _rotatedY = new double[sampled.Length];
             var maxCoordinate = maxAbs * Math.Sqrt(2);
             _offset = (int)Math.Ceiling(maxCoordinate / DistanceBin) + 2;
             var bins = _offset * 2 + 1;
-            Horizontal = new Line[bins];
-            Vertical = new Line[bins];
-            HorizontalTouched = new int[bins];
-            VerticalTouched = new int[bins];
-            HorizontalWalls = new int[bins];
-            VerticalWalls = new int[bins];
-            HorizontalRuns = new List<(double Start, double End)>[bins];
-            VerticalRuns = new List<(double Start, double End)>[bins];
-            HorizontalRunStamp = new int[bins];
-            VerticalRunStamp = new int[bins];
+            if (Horizontal.Length < bins)
+            {
+                Horizontal = new Line[bins];
+                Vertical = new Line[bins];
+                HorizontalTouched = new int[bins];
+                VerticalTouched = new int[bins];
+                HorizontalWalls = new int[bins];
+                VerticalWalls = new int[bins];
+                HorizontalRuns = new List<(double Start, double End)>[bins];
+                VerticalRuns = new List<(double Start, double End)>[bins];
+                HorizontalRunStamp = new int[bins];
+                VerticalRunStamp = new int[bins];
+            }
 
             _refineOffset = (int)Math.Ceiling(maxCoordinate / RefineBin) + 4;
             var refineBins = _refineOffset * 2 + 2;
-            _columns = new double[refineBins];
-            _rows = new double[refineBins];
-            _columnPresent = new bool[refineBins];
-            _rowPresent = new bool[refineBins];
-            _columnTouched = new int[refineBins];
-            _rowTouched = new int[refineBins];
+            if (_columns.Length < refineBins)
+            {
+                _columns = new double[refineBins];
+                _rows = new double[refineBins];
+                _columnPresent = new bool[refineBins];
+                _rowPresent = new bool[refineBins];
+                _columnTouched = new int[refineBins];
+                _rowTouched = new int[refineBins];
+            }
         }
 
         public int Offset => _offset;
-        public Line[] Horizontal { get; }
-        public Line[] Vertical { get; }
-        public int[] HorizontalTouched { get; }
-        public int[] VerticalTouched { get; }
-        public int[] HorizontalWalls { get; }
-        public int[] VerticalWalls { get; }
+        public Line[] Horizontal { get; private set; } = [];
+        public Line[] Vertical { get; private set; } = [];
+        public int[] HorizontalTouched { get; private set; } = [];
+        public int[] VerticalTouched { get; private set; } = [];
+        public int[] HorizontalWalls { get; private set; } = [];
+        public int[] VerticalWalls { get; private set; } = [];
         public int HorizontalTouchedCount { get; private set; }
         public int VerticalTouchedCount { get; private set; }
-        private List<(double Start, double End)>[] HorizontalRuns { get; }
-        private List<(double Start, double End)>[] VerticalRuns { get; }
-        private int[] HorizontalRunStamp { get; }
-        private int[] VerticalRunStamp { get; }
+        private List<(double Start, double End)>[] HorizontalRuns { get; set; } = [];
+        private List<(double Start, double End)>[] VerticalRuns { get; set; } = [];
+        private int[] HorizontalRunStamp { get; set; } = [];
+        private int[] VerticalRunStamp { get; set; } = [];
 
         public void BeginAngle()
         {
+            ClearTouched();
+            _angleStamp++;
+            if (_angleStamp == int.MaxValue)
+            {
+                _angleStamp = 1;
+                Array.Clear(HorizontalRunStamp);
+                Array.Clear(VerticalRunStamp);
+            }
+        }
+
+        private void ClearTouched()
+        {
+            var horizontalTouched = HorizontalTouched;
             for (var i = 0; i < HorizontalTouchedCount; i++)
             {
-                Horizontal[HorizontalTouched[i]] = default;
+                Horizontal[horizontalTouched[i]] = default;
             }
 
+            var verticalTouched = VerticalTouched;
             for (var i = 0; i < VerticalTouchedCount; i++)
             {
-                Vertical[VerticalTouched[i]] = default;
+                Vertical[verticalTouched[i]] = default;
             }
 
             HorizontalTouchedCount = 0;
             VerticalTouchedCount = 0;
-            _angleStamp++;
         }
 
         public void AddSample(int index, double x, double y)
@@ -292,7 +326,7 @@ internal static class InitialWallAlignment
         {
             var c = Math.Cos(angle);
             var s = Math.Sin(angle);
-            for (var i = 0; i < sampled.Length; i++)
+            for (var i = 0; i < _sampleCount; i++)
             {
                 var point = sampled[i];
                 Spread(_columns, _columnPresent, _columnTouched, ref _columnTouchedCount, c * point.X - s * point.Y);
@@ -355,7 +389,7 @@ internal static class InitialWallAlignment
         {
             var positions = _positions;
             positions.Clear();
-            var sampleCount = _rotatedX.Length;
+            var sampleCount = _sampleCount;
             for (var i = 0; i < sampleCount; i++)
             {
                 var x = _rotatedX[i];

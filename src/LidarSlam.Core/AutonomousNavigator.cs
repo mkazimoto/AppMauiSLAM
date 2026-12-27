@@ -74,6 +74,7 @@ internal sealed class AutonomousNavigator
     private readonly bool[] _visited = new bool[CoarseWidth * CoarseHeight];
     private readonly int[] _parent = new int[CoarseWidth * CoarseHeight];
     private readonly Queue<int> _queue = new();
+    private readonly List<int> _path = new();
     private RobotCommand? _pendingCommand;
     private Pose2D _pendingPose;
     private int _exploreCommands;
@@ -262,9 +263,7 @@ internal sealed class AutonomousNavigator
             }
             else
             {
-                var left = MinRange(input.Pose, input.Scan, input.Pose.Theta - Math.PI / 2, SideHalfAngle);
-                var right = MinRange(input.Pose, input.Scan, input.Pose.Theta + Math.PI / 2, SideHalfAngle);
-                var rear = MinRange(input.Pose, input.Scan, input.Pose.Theta + Math.PI, FrontHalfAngle);
+                ComputeSideClearances(input.Pose, input.Scan, out var left, out var right, out var rear);
                 command = left < TrappedClearance && right < TrappedClearance && rear >= FrontClearance
                     ? RobotCommand.Back
                     : left >= right ? RobotCommand.TurnLeft : RobotCommand.TurnRight;
@@ -369,7 +368,8 @@ internal sealed class AutonomousNavigator
 
     private List<int> BuildPath(int start, int target)
     {
-        var path = new List<int>();
+        var path = _path;
+        path.Clear();
         for (var cell = target; cell >= 0; cell = _parent[cell])
         {
             path.Add(cell);
@@ -473,9 +473,51 @@ internal sealed class AutonomousNavigator
         return minimum;
     }
 
+    // The three windows share the rotation of the scan, so they are evaluated in a single pass.
+    private static void ComputeSideClearances(
+        Pose2D pose, IReadOnlyList<PointF> scan, out double left, out double right, out double rear)
+    {
+        left = double.PositiveInfinity;
+        right = double.PositiveInfinity;
+        rear = double.PositiveInfinity;
+        var c = Math.Cos(pose.Theta);
+        var s = Math.Sin(pose.Theta);
+        var leftAngle = pose.Theta - Math.PI / 2;
+        var rightAngle = pose.Theta + Math.PI / 2;
+        var rearAngle = pose.Theta + Math.PI;
+        foreach (var point in scan)
+        {
+            var dx = c * point.X - s * point.Y;
+            var dy = s * point.X + c * point.Y;
+            var range = Math.Sqrt(dx * dx + dy * dy);
+            if (range < 1e-6 || (range >= left && range >= right && range >= rear))
+            {
+                continue;
+            }
+
+            var angle = Math.Atan2(dy, dx);
+            if (range < left && Math.Abs(WrapAngle(angle - leftAngle)) <= SideHalfAngle)
+            {
+                left = range;
+            }
+
+            if (range < right && Math.Abs(WrapAngle(angle - rightAngle)) <= SideHalfAngle)
+            {
+                right = range;
+            }
+
+            if (range < rear && Math.Abs(WrapAngle(angle - rearAngle)) <= FrontHalfAngle)
+            {
+                rear = range;
+            }
+        }
+    }
+
     private static bool CommandCompleted(RobotCommand command, Pose2D before, Pose2D after)
     {
-        var moved = Math.Sqrt(Math.Pow(after.X - before.X, 2) + Math.Pow(after.Y - before.Y, 2));
+        var dx = after.X - before.X;
+        var dy = after.Y - before.Y;
+        var moved = Math.Sqrt(dx * dx + dy * dy);
         return command is RobotCommand.Forward or RobotCommand.Back
             ? moved >= MotionTolerance
             : Math.Abs(WrapAngle(after.Theta - before.Theta)) >= TurnProgressTolerance;

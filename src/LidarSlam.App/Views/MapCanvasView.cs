@@ -14,14 +14,81 @@ internal sealed class MapCanvasView : SKCanvasView
     private static readonly SKColor TemporaryObstacleColor = new(245, 150, 60);
     private static readonly SKColor TemporaryObstacleOutlineColor = new(80, 45, 10);
     private static readonly SKColor RobotColor = new(98, 220, 140);
-    private static readonly SKTypeface BoldTypeface =
-        SKTypeface.FromFamilyName("sans-serif", SKFontStyle.Bold) ?? SKTypeface.Default;
 
     private readonly SKBitmap _laserHistory = new(
         SlamSimulator.GridWidth,
         SlamSimulator.GridHeight,
         SKColorType.Rgba8888,
         SKAlphaType.Premul);
+    private readonly SKPaint _gridPaint = new() { Color = new SKColor(115, 125, 130), IsAntialias = true };
+    private readonly SKPaint _axisPaint = new() { Color = new SKColor(145, 155, 160), IsAntialias = true };
+    private readonly SKPaint _gridTextPaint = new() { Color = new SKColor(220, 225, 228), IsAntialias = true };
+    private readonly SKPaint _legendBackgroundPaint = new() { Color = new SKColor(25, 34, 44, 220), IsAntialias = true };
+    private readonly SKPaint _legendTextPaint = new() { Color = new SKColor(218, 226, 234), IsAntialias = true };
+    private readonly SKPaint _legendWallPaint = new() { Color = SKColors.Black, IsAntialias = true };
+    private readonly SKPaint _legendTemporaryPaint = new() { Color = TemporaryObstacleColor, IsAntialias = true };
+    private readonly SKPaint _legendHistoryPaint = new() { Color = LaserHistoryColor, IsAntialias = true };
+    private readonly SKPaint _legendScanPaint = new() { Color = SKColors.White, IsAntialias = true };
+    private readonly SKPaint _legendRobotPaint = new() { Color = RobotColor, IsAntialias = true };
+    private readonly SKPaint _scanPaint = new() { Color = SKColors.White, IsAntialias = true, Style = SKPaintStyle.Stroke };
+    private readonly SKPaint _wallOutlinePaint = new()
+    {
+        Color = WallOutlineColor,
+        IsAntialias = false,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Square
+    };
+    private readonly SKPaint _wallFillPaint = new()
+    {
+        Color = SKColors.Black,
+        IsAntialias = false,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Square
+    };
+    private readonly SKPaint _temporaryOutlinePaint = new()
+    {
+        Color = TemporaryObstacleOutlineColor,
+        IsAntialias = false,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Square
+    };
+    private readonly SKPaint _temporaryFillPaint = new()
+    {
+        Color = TemporaryObstacleColor,
+        IsAntialias = false,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Square
+    };
+    private readonly SKPaint _robotBodyPaint = new() { Color = RobotColor, IsAntialias = true };
+    private readonly SKPaint _robotHaloPaint = new()
+    {
+        Color = RobotColor.WithAlpha(150),
+        Style = SKPaintStyle.Stroke,
+        IsAntialias = true
+    };
+    private readonly SKPaint _robotOutlinePaint = new()
+    {
+        Color = SKColors.Black,
+        Style = SKPaintStyle.Stroke,
+        IsAntialias = true
+    };
+    private readonly SKPaint _robotHeadingPaint = new()
+    {
+        Color = new SKColor(255, 40, 40),
+        Style = SKPaintStyle.StrokeAndFill,
+        IsAntialias = true
+    };
+    private readonly SKPaint _robotLabelPaint = new() { Color = SKColors.White, IsAntialias = true };
+    private readonly SKPaint _robotLabelBackgroundPaint = new()
+    {
+        Color = new SKColor(25, 34, 44, 220),
+        IsAntialias = true
+    };
+    private readonly SKFont _gridFont = new(SKTypeface.Default, 8);
+    private readonly SKFont _robotLabelFont = new(SKTypeface.Default, 9);
+    private readonly SKFont _legendFont = new(SKTypeface.Default, 9);
+    private SKPoint[] _wallPointsBuffer = [];
+    private SKPoint[] _temporaryPointsBuffer = [];
     private readonly Dictionary<long, SKPoint> _touches = [];
     private int _drawnLaserCells;
     private float _zoomFactor = 1;
@@ -93,8 +160,11 @@ internal sealed class MapCanvasView : SKCanvasView
         {
             DrawLaserHistory(canvas, scene, center, scale);
             DrawScan(canvas, scene, center, scale);
-            DrawPoints(canvas, scene.WallPoints, center, scale, SKColors.Black, WallOutlineColor);
-            DrawPoints(canvas, scene.TemporaryPoints, center, scale, TemporaryObstacleColor, TemporaryObstacleOutlineColor);
+            DrawPoints(
+                canvas, scene.WallPoints, center, scale, _wallOutlinePaint, _wallFillPaint, ref _wallPointsBuffer);
+            DrawPoints(
+                canvas, scene.TemporaryPoints, center, scale, _temporaryOutlinePaint, _temporaryFillPaint,
+                ref _temporaryPointsBuffer);
         }
 
         DrawLegend(canvas, width);
@@ -158,20 +228,13 @@ internal sealed class MapCanvasView : SKCanvasView
 
     private void DrawGrid(SKCanvas canvas, SKPoint center, float scale, int width, int height)
     {
-        using var gridPaint = new SKPaint
-        {
-            Color = new SKColor(115, 125, 130),
-            StrokeWidth = _density,
-            IsAntialias = true
-        };
-        using var axisPaint = new SKPaint
-        {
-            Color = new SKColor(145, 155, 160),
-            StrokeWidth = _density,
-            IsAntialias = true
-        };
-        using var textPaint = new SKPaint { Color = new SKColor(220, 225, 228), IsAntialias = true };
-        using var textFont = CreateFont(8);
+        var gridPaint = _gridPaint;
+        var axisPaint = _axisPaint;
+        var textPaint = _gridTextPaint;
+        var textFont = _gridFont;
+        gridPaint.StrokeWidth = _density;
+        axisPaint.StrokeWidth = _density;
+        textFont.Size = 8 * _density;
         var margin = 20 * _density;
         for (var x = -6; x <= 6; x++)
         {
@@ -228,39 +291,38 @@ internal sealed class MapCanvasView : SKCanvasView
         IReadOnlyList<PointF> points,
         SKPoint center,
         float scale,
-        SKColor pointColor,
-        SKColor outlineColor)
+        SKPaint outlinePaint,
+        SKPaint pointPaint,
+        ref SKPoint[] buffer)
     {
-        using var outlinePaint = new SKPaint { Color = outlineColor, IsAntialias = false };
-        using var pointPaint = new SKPaint { Color = pointColor, IsAntialias = false };
-        var cellSize = scale * (float)SlamSimulator.GridResolution;
-        var outlineSize = cellSize * 1.7f;
-        foreach (var point in points)
+        var count = points.Count;
+        if (count == 0)
         {
-            var screen = ToScreen(point.X, point.Y, center, scale);
-            canvas.DrawRect(
-                screen.X - outlineSize / 2,
-                screen.Y - outlineSize / 2,
-                outlineSize,
-                outlineSize,
-                outlinePaint);
-            canvas.DrawRect(
-                screen.X - cellSize / 2,
-                screen.Y - cellSize / 2,
-                cellSize,
-                cellSize,
-                pointPaint);
+            return;
         }
+
+        if (buffer.Length != count)
+        {
+            buffer = new SKPoint[count];
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var point = points[i];
+            buffer[i] = ToScreen(point.X, point.Y, center, scale);
+        }
+
+        var cellSize = scale * (float)SlamSimulator.GridResolution;
+        outlinePaint.StrokeWidth = cellSize * 1.7f;
+        pointPaint.StrokeWidth = cellSize;
+        canvas.DrawPoints(SKPointMode.Points, buffer, outlinePaint);
+        canvas.DrawPoints(SKPointMode.Points, buffer, pointPaint);
     }
 
     private void DrawScan(SKCanvas canvas, MapScene scene, SKPoint center, float scale)
     {
-        using var scanPaint = new SKPaint
-        {
-            Color = SKColors.White,
-            StrokeWidth = _density,
-            IsAntialias = true
-        };
+        var scanPaint = _scanPaint;
+        scanPaint.StrokeWidth = _density;
         var origin = ToScreen(scene.RobotPose.X, scene.RobotPose.Y, center, scale);
         var cos = Math.Cos(scene.ScanPose.Theta);
         var sin = Math.Sin(scene.ScanPose.Theta);
@@ -286,31 +348,17 @@ internal sealed class MapCanvasView : SKCanvasView
         var headingEnd = new SKPoint(
             position.X + direction.X * headingLength,
             position.Y + direction.Y * headingLength);
-        using var bodyPaint = new SKPaint { Color = RobotColor, IsAntialias = true };
-        using var haloPaint = new SKPaint
-        {
-            Color = RobotColor.WithAlpha(150),
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = 3 * _density,
-            IsAntialias = true
-        };
-        using var outlinePaint = new SKPaint
-        {
-            Color = SKColors.Black,
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = 2 * _density,
-            IsAntialias = true
-        };
-        using var headingPaint = new SKPaint
-        {
-            Color = new SKColor(255, 40, 40),
-            Style = SKPaintStyle.StrokeAndFill,
-            StrokeWidth = 3 * _density,
-            IsAntialias = true
-        };
-        using var labelPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
-        using var labelFont = CreateFont(9);
-        using var labelBackgroundPaint = new SKPaint { Color = new SKColor(25, 34, 44, 220), IsAntialias = true };
+        var bodyPaint = _robotBodyPaint;
+        var haloPaint = _robotHaloPaint;
+        var outlinePaint = _robotOutlinePaint;
+        var headingPaint = _robotHeadingPaint;
+        var labelPaint = _robotLabelPaint;
+        var labelFont = _robotLabelFont;
+        var labelBackgroundPaint = _robotLabelBackgroundPaint;
+        haloPaint.StrokeWidth = 3 * _density;
+        outlinePaint.StrokeWidth = 2 * _density;
+        headingPaint.StrokeWidth = 3 * _density;
+        labelFont.Size = 9 * _density;
 
         var bodyRadius = 0.16f * baseScale;
         var haloRadius = 0.26f * baseScale;
@@ -353,23 +401,19 @@ internal sealed class MapCanvasView : SKCanvasView
     {
         var left = Math.Max(8 * _density, width - 228 * _density);
         var top = 16 * _density;
-        using var backgroundPaint = new SKPaint { Color = new SKColor(25, 34, 44, 220), IsAntialias = true };
-        using var textPaint = new SKPaint { Color = new SKColor(218, 226, 234), IsAntialias = true };
-        using var textFont = CreateFont(9);
-        using var wallPaint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
-        using var temporaryPaint = new SKPaint { Color = TemporaryObstacleColor, IsAntialias = true };
-        using var historyPaint = new SKPaint { Color = LaserHistoryColor, IsAntialias = true };
-        using var scanPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
-        using var robotPaint = new SKPaint { Color = RobotColor, IsAntialias = true };
+        var backgroundPaint = _legendBackgroundPaint;
+        var textPaint = _legendTextPaint;
+        var textFont = _legendFont;
+        textFont.Size = 9 * _density;
 
         var legendWidth = 212 * _density;
         var legendHeight = 126 * _density;
         canvas.DrawRoundRect(new SKRect(left, top, left + legendWidth, top + legendHeight), 8 * _density, 8 * _density, backgroundPaint);
-        DrawLegendItem(canvas, wallPaint, textPaint, textFont, left, top, "Paredes fixas", 15);
-        DrawLegendItem(canvas, temporaryPaint, textPaint, textFont, left, top, "Obstáculos temporários", 37);
-        DrawLegendItem(canvas, historyPaint, textPaint, textFont, left, top, "Feixes anteriores", 59);
-        DrawLegendItem(canvas, scanPaint, textPaint, textFont, left, top, "Feixes atuais", 81);
-        DrawLegendItem(canvas, robotPaint, textPaint, textFont, left, top, "Robô estimado", 103);
+        DrawLegendItem(canvas, _legendWallPaint, textPaint, textFont, left, top, "Paredes fixas", 15);
+        DrawLegendItem(canvas, _legendTemporaryPaint, textPaint, textFont, left, top, "Obstáculos temporários", 37);
+        DrawLegendItem(canvas, _legendHistoryPaint, textPaint, textFont, left, top, "Feixes anteriores", 59);
+        DrawLegendItem(canvas, _legendScanPaint, textPaint, textFont, left, top, "Feixes atuais", 81);
+        DrawLegendItem(canvas, _legendRobotPaint, textPaint, textFont, left, top, "Robô estimado", 103);
     }
 
     private void DrawLegendItem(
@@ -386,9 +430,6 @@ internal sealed class MapCanvasView : SKCanvasView
         canvas.DrawCircle(center, 4 * _density, markerPaint);
         canvas.DrawText(text, left + 28 * _density, top + (row + 4) * _density, SKTextAlign.Left, textFont, textPaint);
     }
-
-    private SKFont CreateFont(float size, bool bold = false) =>
-        new(bold ? BoldTypeface : SKTypeface.Default, size * _density);
 
     private void SetZoomFactor(float zoomFactor, SKPoint? anchor = null, bool invalidate = true)
     {

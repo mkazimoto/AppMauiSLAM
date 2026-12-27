@@ -13,9 +13,14 @@ internal sealed class SlamSimulator
     private const byte MaxCellConfidence = 6;
     private const byte FixedWallConfidence = 3;
     private const double FreeSpaceEndpointClearance = 0.25;
-    private const double FreeSpaceEndpointClearanceSquared = FreeSpaceEndpointClearance * FreeSpaceEndpointClearance;
-    private const double DistanceTransformFar = 1e9;
-    private const double DistanceCellLimit = 485;
+    private const int DistanceTransformFar = 1_000_000_000;
+    private const int DistanceCellLimit = 485;
+    private static readonly int FreeSpaceEndpointClearanceCells =
+        (int)Math.Round(FreeSpaceEndpointClearance / GridResolution);
+    private static readonly int FreeSpaceEndpointClearanceCellsSquared =
+        FreeSpaceEndpointClearanceCells * FreeSpaceEndpointClearanceCells;
+    private static readonly int WallMergeRadiusCells =
+        (int)Math.Ceiling(WallMergeDistance / GridResolution);
     internal const double GridResolution = 0.025;
     internal const double GridOriginX = -7;
     internal const double GridOriginY = -6;
@@ -139,9 +144,9 @@ internal sealed class SlamSimulator
     private readonly bool[] _seenLaserCells = new bool[GridWidth * GridHeight];
     private readonly Random _random = new(41);
     private readonly double[] _mapDistances = new double[GridWidth * GridHeight];
-    private readonly double[] _distanceTransform = new double[GridWidth * GridHeight];
-    private readonly double[] _distanceTransformTransposed = new double[GridHeight * GridWidth];
-    private readonly double[] _mapDistancesTransposed = new double[GridHeight * GridWidth];
+    private readonly int[] _distanceTransform = new int[GridWidth * GridHeight];
+    private readonly int[] _distanceTransformTransposed = new int[GridHeight * GridWidth];
+    private readonly int[] _mapDistancesTransposed = new int[GridHeight * GridWidth];
     private readonly int[] _processedStamp = new int[GridWidth * GridHeight];
     private readonly List<int> _addedCells = [];
     private int[] _endpointX = new int[RayCount];
@@ -734,7 +739,7 @@ internal sealed class SlamSimulator
 
     private int FindNearbyOccupiedCell(int x, int y, int stamp)
     {
-        var radius = (int)Math.Ceiling(WallMergeDistance / GridResolution);
+        var radius = WallMergeRadiusCells;
         var bestIndex = -1;
         var bestDistance = WallMergeDistanceSquared + 1e-6;
         for (var ny = Math.Max(0, y - radius); ny <= Math.Min(GridHeight - 1, y + radius); ny++)
@@ -767,22 +772,23 @@ internal sealed class SlamSimulator
         var dy = -Math.Abs(endY - y);
         var stepX = x < endX ? 1 : -1;
         var stepY = y < endY ? 1 : -1;
+        var rowStep = stepY * GridWidth;
         var error = dx + dy;
+        var index = y * GridWidth + x;
 
         while (x != endX || y != endY)
         {
-            if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
+            if ((uint)x < (uint)GridWidth && (uint)y < (uint)GridHeight)
             {
-                var index = y * GridWidth + x;
                 if (!_seenLaserCells[index])
                 {
                     _seenLaserCells[index] = true;
                     _laserCells.Add(index);
                 }
 
-                var clearanceX = (endX - x) * GridResolution;
-                var clearanceY = (endY - y) * GridResolution;
-                if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceSquared &&
+                var clearanceX = endX - x;
+                var clearanceY = endY - y;
+                if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceCellsSquared &&
                     _confidence[index] > 0 &&
                     _lastHitStamp[index] != stamp &&
                     _lastFreeStamp[index] != stamp)
@@ -802,12 +808,14 @@ internal sealed class SlamSimulator
             {
                 error += dy;
                 x += stepX;
+                index += stepX;
             }
 
             if (doubledError <= dx)
             {
                 error += dx;
                 y += stepY;
+                index += rowStep;
             }
         }
     }
@@ -916,19 +924,32 @@ internal sealed class SlamSimulator
             var lineStart = x * GridHeight;
             Array.Copy(_distanceTransformTransposed, lineStart, scratch.Input, 0, GridHeight);
             TransformDistanceLine(scratch.Input, GridHeight, scratch.Output, scratch.V, scratch.Z);
-            var output = scratch.Output;
-            for (var y = 0; y < GridHeight; y++)
-            {
-                var distance = output[y] * GridResolution * GridResolution;
-                _mapDistancesTransposed[lineStart + y] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
-            }
+            Array.Copy(scratch.Output, 0, _mapDistancesTransposed, lineStart, GridHeight);
         }
 
-        TransposeBlocks(_mapDistancesTransposed, _mapDistances, GridHeight, GridWidth);
+        // The clamp and meter conversion are fused into the transposed copy back to the row-major field.
+        const int block = 32;
+        for (var y0 = 0; y0 < GridHeight; y0 += block)
+        {
+            var yEnd = Math.Min(y0 + block, GridHeight);
+            for (var x0 = 0; x0 < GridWidth; x0 += block)
+            {
+                var xEnd = Math.Min(x0 + block, GridWidth);
+                for (var x = x0; x < xEnd; x++)
+                {
+                    var lineStart = x * GridHeight;
+                    for (var y = y0; y < yEnd; y++)
+                    {
+                        var distance = _mapDistancesTransposed[lineStart + y] * GridResolution * GridResolution;
+                        _mapDistances[y * GridWidth + x] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
+                    }
+                }
+            }
+        }
     }
 
     // Copies in tiles so both the read and the write stay cache friendly.
-    private static void TransposeBlocks(double[] source, double[] destination, int width, int height)
+    private static void TransposeBlocks(int[] source, int[] destination, int width, int height)
     {
         const int block = 32;
         for (var y0 = 0; y0 < height; y0 += block)
@@ -950,7 +971,7 @@ internal sealed class SlamSimulator
     }
 
     private static void TransformDistanceLine(
-        double[] input, int count, double[] output, int[] transformV, double[] transformZ)
+        int[] input, int count, int[] output, int[] transformV, double[] transformZ)
     {
         var k = -1;
         for (var q = 0; q < count; q++)
@@ -1126,14 +1147,14 @@ internal sealed class SlamSimulator
     {
         public DistanceLineScratch(int length)
         {
-            Input = new double[length];
-            Output = new double[length];
+            Input = new int[length];
+            Output = new int[length];
             V = new int[length];
             Z = new double[length + 1];
         }
 
-        public double[] Input { get; }
-        public double[] Output { get; }
+        public int[] Input { get; }
+        public int[] Output { get; }
         public int[] V { get; }
         public double[] Z { get; }
     }
