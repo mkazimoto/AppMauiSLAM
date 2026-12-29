@@ -19,9 +19,11 @@ internal sealed class SlamController : IDisposable
     private readonly ILidarDeviceService _deviceService;
     private readonly IUiDispatcher _dispatcher;
     private readonly AutonomousNavigator _navigator = new();
+    private readonly object _simulationGate = new();
     private volatile Esp32LidarSession? _session;
     private IReadOnlyList<PointF>? _latestScan;
     private int _processingScans;
+    private int _simulationVersion;
     private volatile bool _externalInputPaused;
     private SerialSettings? _serialSettings;
 
@@ -63,7 +65,38 @@ internal sealed class SlamController : IDisposable
 
         if (saved is not null)
         {
-            Simulator.RestoreMap(saved);
+            lock (_simulationGate)
+            {
+                Interlocked.Increment(ref _simulationVersion);
+                Simulator.RestoreMap(saved);
+            }
+
+            StateChanged?.Invoke();
+        }
+    }
+
+    public async Task LoadInitialMapAsync()
+    {
+        var map = Simulator.CurrentMap;
+        SavedMap? saved;
+        try
+        {
+            saved = await Task.Run(() => _storage.Load(map));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Notify("Não foi possível carregar o mapa salvo.", ex);
+            return;
+        }
+
+        if (saved is not null && !IsUsbConnected)
+        {
+            lock (_simulationGate)
+            {
+                Interlocked.Increment(ref _simulationVersion);
+                Simulator.RestoreMap(saved);
+            }
+
             StateChanged?.Invoke();
         }
     }
@@ -75,18 +108,32 @@ internal sealed class SlamController : IDisposable
             return false;
         }
 
-        try
+        Exception? deleteError = null;
+        lock (_simulationGate)
         {
-            _storage.Delete(Simulator.CurrentMap);
+            Interlocked.Increment(ref _simulationVersion);
+            try
+            {
+                _storage.Delete(Simulator.CurrentMap);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deleteError = ex;
+            }
+
+            if (deleteError is null)
+            {
+                Simulator.Reset();
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+        if (deleteError is not null)
         {
             StateChanged?.Invoke();
-            Notify("Não foi possível apagar o mapa salvo. O mapa atual foi mantido.", ex);
+            Notify("Não foi possível apagar o mapa salvo. O mapa atual foi mantido.", deleteError);
             return false;
         }
 
-        Simulator.Reset();
         StateChanged?.Invoke();
         return true;
     }
@@ -110,10 +157,52 @@ internal sealed class SlamController : IDisposable
             return false;
         }
 
-        Simulator.LoadMap(map);
-        if (saved is not null)
+        lock (_simulationGate)
         {
-            Simulator.RestoreMap(saved);
+            Interlocked.Increment(ref _simulationVersion);
+            Simulator.LoadMap(map);
+            if (saved is not null)
+            {
+                Simulator.RestoreMap(saved);
+            }
+        }
+
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    public async Task<bool> ChangeMapAsync(SimulatedMap map)
+    {
+        if (IsUsbConnected || map == Simulator.CurrentMap)
+        {
+            return false;
+        }
+
+        SavedMap? saved;
+        try
+        {
+            saved = await Task.Run(() => _storage.Load(map));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            StateChanged?.Invoke();
+            Notify("Não foi possível carregar o mapa salvo. O ambiente anterior foi mantido.", ex);
+            return false;
+        }
+
+        if (IsUsbConnected || map == Simulator.CurrentMap)
+        {
+            return false;
+        }
+
+        lock (_simulationGate)
+        {
+            Interlocked.Increment(ref _simulationVersion);
+            Simulator.LoadMap(map);
+            if (saved is not null)
+            {
+                Simulator.RestoreMap(saved);
+            }
         }
 
         StateChanged?.Invoke();
@@ -122,21 +211,78 @@ internal sealed class SlamController : IDisposable
 
     public bool StepSimulation()
     {
-        Simulator.Step();
-        if (Simulator.IsComplete)
+        bool completed;
+        Exception? saveError = null;
+        lock (_simulationGate)
         {
-            try
+            Simulator.Step();
+            completed = Simulator.IsComplete;
+            if (completed)
             {
-                _storage.Save(Simulator.CreateSavedMap());
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-                Notify("Mapeamento concluído, mas não foi possível salvar o mapa.", ex);
+                try
+                {
+                    _storage.Save(Simulator.CreateSavedMap());
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    saveError = ex;
+                }
             }
         }
 
+        if (saveError is not null)
+        {
+            Notify("Mapeamento concluído, mas não foi possível salvar o mapa.", saveError);
+        }
+
         StateChanged?.Invoke();
-        return Simulator.IsComplete;
+        return completed;
+    }
+
+    public async Task<bool> StepSimulationAsync()
+    {
+        var version = Volatile.Read(ref _simulationVersion);
+        var result = await Task.Run(() =>
+        {
+            lock (_simulationGate)
+            {
+                if (Volatile.Read(ref _simulationVersion) != version)
+                {
+                    return (Completed: false, Stale: true, SaveError: (Exception?)null);
+                }
+
+                Simulator.Step();
+                if (!Simulator.IsComplete)
+                {
+                    return (Completed: false, Stale: false, SaveError: (Exception?)null);
+                }
+
+                Exception? saveError = null;
+                try
+                {
+                    _storage.Save(Simulator.CreateSavedMap());
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    saveError = ex;
+                }
+
+                return (Completed: true, Stale: false, SaveError: saveError);
+            }
+        }).ConfigureAwait(true);
+
+        if (result.Stale || Volatile.Read(ref _simulationVersion) != version)
+        {
+            return false;
+        }
+
+        if (result.SaveError is not null)
+        {
+            Notify("Mapeamento concluído, mas não foi possível salvar o mapa.", result.SaveError);
+        }
+
+        StateChanged?.Invoke();
+        return result.Completed;
     }
 
     public async Task<IReadOnlyList<LidarDeviceInfo>> GetDevicesAsync(CancellationToken cancellationToken = default) =>
@@ -185,7 +331,12 @@ internal sealed class SlamController : IDisposable
         }
 
         ConnectedDeviceName = device.DisplayName;
-        Simulator.BeginExternalMapping();
+        lock (_simulationGate)
+        {
+            Interlocked.Increment(ref _simulationVersion);
+            Simulator.BeginExternalMapping();
+        }
+
         _navigator.Stop();
         InputStatus = $"USB: {device.DisplayName} conectado; aguardando varredura";
         SaveSerialSettings(new SerialSettings(device.Id, baudRate));
@@ -205,7 +356,11 @@ internal sealed class SlamController : IDisposable
         InputStatus = "Fonte: simulador";
         if (resetSimulation)
         {
-            Simulator.LoadMap(Simulator.CurrentMap);
+            lock (_simulationGate)
+            {
+                Interlocked.Increment(ref _simulationVersion);
+                Simulator.LoadMap(Simulator.CurrentMap);
+            }
         }
 
         StateChanged?.Invoke();
@@ -351,7 +506,11 @@ internal sealed class SlamController : IDisposable
                     return;
                 }
 
-                Simulator.ApplyScan(fix);
+                lock (_simulationGate)
+                {
+                    Simulator.ApplyScan(fix);
+                }
+
                 if (_navigator.IsActive)
                 {
                     // Navigation updates the status and raises StateChanged once for the scan.

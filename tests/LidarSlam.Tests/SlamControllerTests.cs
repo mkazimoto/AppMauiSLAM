@@ -94,6 +94,22 @@ public sealed class SlamControllerTests : IDisposable
         Assert.True(stateChanges >= 2);
     }
 
+    [Fact]
+    public async Task AsyncStepAndMapChangeRefreshState()
+    {
+        using var controller = CreateController(new FakeDeviceService(new FakeTransport()));
+        var stateChanges = 0;
+        controller.StateChanged += () => stateChanges++;
+
+        var initialScans = controller.Simulator.ScanCount;
+        Assert.False(await controller.StepSimulationAsync());
+        Assert.Equal(initialScans + 1, controller.Simulator.ScanCount);
+
+        Assert.True(await controller.ChangeMapAsync(SimulatedMap.OpenRoom));
+        Assert.Equal(SimulatedMap.OpenRoom, controller.Simulator.CurrentMap);
+        Assert.True(stateChanges >= 2);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory))

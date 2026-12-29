@@ -79,10 +79,22 @@ internal static class InitialWallAlignment
                 }
             }
 
+            if (horizontalWallCount > 0 || verticalWallCount > 0)
+            {
+                SortWallsByCount(horizontalWalls, horizontalWallCount, scratch.Horizontal);
+                SortWallsByCount(verticalWalls, verticalWallCount, scratch.Vertical);
+            }
+
+            var maxVerticalCount = verticalWallCount > 0 ? scratch.Vertical[verticalWalls[0]].Count : 0;
             for (var hi = 0; hi < horizontalWallCount; hi++)
             {
                 var horizontalIndex = horizontalWalls[hi];
                 var h = scratch.Horizontal[horizontalIndex];
+                if (h.Count + maxVerticalCount < bestScore)
+                {
+                    break;
+                }
+
                 for (var vi = 0; vi < verticalWallCount; vi++)
                 {
                     var verticalIndex = verticalWalls[vi];
@@ -90,7 +102,7 @@ internal static class InitialWallAlignment
                     var score = h.Count + v.Count;
                     if (score < bestScore)
                     {
-                        continue;
+                        break;
                     }
 
                     var error = h.SquaredError + v.SquaredError;
@@ -145,10 +157,32 @@ internal static class InitialWallAlignment
         return bestAngle;
     }
 
-    private readonly record struct Line(int Count, double Min, double Max, double Sum, double SumSquares)
+    private static void SortWallsByCount(int[] walls, int count, Line[] lines)
     {
-        public bool IsWall => Count >= MinimumPoints && Max - Min >= MinimumLength;
-        public double SquaredError => SumSquares - Sum * Sum / Count;
+        for (var i = 1; i < count; i++)
+        {
+            var index = walls[i];
+            var lineCount = lines[index].Count;
+            var j = i - 1;
+            while (j >= 0 && lines[walls[j]].Count < lineCount)
+            {
+                walls[j + 1] = walls[j];
+                j--;
+            }
+
+            walls[j + 1] = index;
+        }
+    }
+
+    private struct Line
+    {
+        public int Count;
+        public double Min;
+        public double Max;
+        public double Sum;
+        public double SumSquares;
+        public readonly bool IsWall => Count >= MinimumPoints && Max - Min >= MinimumLength;
+        public readonly double SquaredError => SumSquares - Sum * Sum / Count;
     }
 
     private sealed class SearchScratch
@@ -200,6 +234,8 @@ internal static class InitialWallAlignment
                 VerticalRuns = new List<(double Start, double End)>[bins];
                 HorizontalRunStamp = new int[bins];
                 VerticalRunStamp = new int[bins];
+                HorizontalStamp = new int[bins];
+                VerticalStamp = new int[bins];
             }
 
             _refineOffset = (int)Math.Ceiling(maxCoordinate / RefineBin) + 4;
@@ -228,6 +264,8 @@ internal static class InitialWallAlignment
         private List<(double Start, double End)>[] VerticalRuns { get; set; } = [];
         private int[] HorizontalRunStamp { get; set; } = [];
         private int[] VerticalRunStamp { get; set; } = [];
+        private int[] HorizontalStamp { get; set; } = [];
+        private int[] VerticalStamp { get; set; } = [];
 
         public void BeginAngle()
         {
@@ -238,23 +276,13 @@ internal static class InitialWallAlignment
                 _angleStamp = 1;
                 Array.Clear(HorizontalRunStamp);
                 Array.Clear(VerticalRunStamp);
+                Array.Clear(HorizontalStamp);
+                Array.Clear(VerticalStamp);
             }
         }
 
         private void ClearTouched()
         {
-            var horizontalTouched = HorizontalTouched;
-            for (var i = 0; i < HorizontalTouchedCount; i++)
-            {
-                Horizontal[horizontalTouched[i]] = default;
-            }
-
-            var verticalTouched = VerticalTouched;
-            for (var i = 0; i < VerticalTouchedCount; i++)
-            {
-                Vertical[verticalTouched[i]] = default;
-            }
-
             HorizontalTouchedCount = 0;
             VerticalTouchedCount = 0;
         }
@@ -263,35 +291,70 @@ internal static class InitialWallAlignment
         {
             _rotatedX[index] = x;
             _rotatedY[index] = y;
+            var stamp = _angleStamp;
             var horizontalIndex = (int)Math.Round(y / DistanceBin) + _offset;
             if ((uint)horizontalIndex < (uint)Horizontal.Length)
             {
-                var line = Horizontal[horizontalIndex];
-                if (line.Count == 0)
+                if (HorizontalStamp[horizontalIndex] != stamp)
                 {
+                    HorizontalStamp[horizontalIndex] = stamp;
                     HorizontalTouched[HorizontalTouchedCount++] = horizontalIndex;
-                    Horizontal[horizontalIndex] = new Line(1, x, x, y, y * y);
+                    ref var line = ref Horizontal[horizontalIndex];
+                    line.Count = 1;
+                    line.Min = x;
+                    line.Max = x;
+                    line.Sum = y;
+                    line.SumSquares = y * y;
                 }
                 else
                 {
-                    Horizontal[horizontalIndex] = new Line(
-                        line.Count + 1, Math.Min(line.Min, x), Math.Max(line.Max, x), line.Sum + y, line.SumSquares + y * y);
+                    ref var line = ref Horizontal[horizontalIndex];
+                    line.Count++;
+                    if (x < line.Min)
+                    {
+                        line.Min = x;
+                    }
+
+                    if (x > line.Max)
+                    {
+                        line.Max = x;
+                    }
+
+                    line.Sum += y;
+                    line.SumSquares += y * y;
                 }
             }
 
             var verticalIndex = (int)Math.Round(x / DistanceBin) + _offset;
             if ((uint)verticalIndex < (uint)Vertical.Length)
             {
-                var line = Vertical[verticalIndex];
-                if (line.Count == 0)
+                if (VerticalStamp[verticalIndex] != stamp)
                 {
+                    VerticalStamp[verticalIndex] = stamp;
                     VerticalTouched[VerticalTouchedCount++] = verticalIndex;
-                    Vertical[verticalIndex] = new Line(1, y, y, x, x * x);
+                    ref var line = ref Vertical[verticalIndex];
+                    line.Count = 1;
+                    line.Min = y;
+                    line.Max = y;
+                    line.Sum = x;
+                    line.SumSquares = x * x;
                 }
                 else
                 {
-                    Vertical[verticalIndex] = new Line(
-                        line.Count + 1, Math.Min(line.Min, y), Math.Max(line.Max, y), line.Sum + x, line.SumSquares + x * x);
+                    ref var line = ref Vertical[verticalIndex];
+                    line.Count++;
+                    if (y < line.Min)
+                    {
+                        line.Min = y;
+                    }
+
+                    if (y > line.Max)
+                    {
+                        line.Max = y;
+                    }
+
+                    line.Sum += x;
+                    line.SumSquares += x * x;
                 }
             }
         }

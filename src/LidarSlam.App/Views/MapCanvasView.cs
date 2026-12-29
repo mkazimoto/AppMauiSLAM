@@ -1,4 +1,5 @@
 using LidarSlam.Core;
+using Microsoft.Maui.ApplicationModel;
 using SkiaSharp;
 using SkiaSharp.Views.Maui;
 using SkiaSharp.Views.Maui.Controls;
@@ -118,7 +119,11 @@ internal sealed class MapCanvasView : SKCanvasView
     private SKPoint[] _temporaryPointsBuffer = [];
     private IReadOnlyList<PointF[]> _wallLines = Array.Empty<PointF[]>();
     private SKPoint[][] _wallLineScreen = Array.Empty<SKPoint[]>();
-    private bool _wallLinesDirty = true;
+    private PointF[]? _pendingWallPoints;
+    private int _requestedWallRevision = -1;
+    private bool _wallBuildInProgress;
+    private SKBitmap? _staticBitmap;
+    private bool _staticDirty = true;
     private int _wallRevision = -1;
     private readonly Dictionary<long, SKPoint> _touches = [];
     private SKRect _legendBounds;
@@ -148,16 +153,74 @@ internal sealed class MapCanvasView : SKCanvasView
             ResetLaserHistory();
         }
 
-        if (scene.WallRevision != _wallRevision)
+        if (scene.WallRevision != _requestedWallRevision)
         {
-            _wallRevision = scene.WallRevision;
-            _wallLinesDirty = true;
+            _requestedWallRevision = scene.WallRevision;
+            var walls = scene.WallPoints;
+            var snapshot = new PointF[walls.Count];
+            for (var i = 0; i < walls.Count; i++)
+            {
+                snapshot[i] = walls[i];
+            }
+
+            _pendingWallPoints = snapshot;
         }
 
         _scene = scene;
         _robotPose = scene.RobotPose;
         _scanPose = scene.ScanPose;
+        _staticDirty = true;
+        StartWallBuildIfNeeded();
         InvalidateSurface();
+    }
+
+    private void StartWallBuildIfNeeded()
+    {
+        if (_wallBuildInProgress || _pendingWallPoints is not { } points)
+        {
+            return;
+        }
+
+        var revision = _requestedWallRevision;
+        _pendingWallPoints = null;
+        _wallBuildInProgress = true;
+        _ = Task.Run(() =>
+        {
+            var lines = WallLineBuilder.Build(points);
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                if (Handler is null)
+                {
+                    _wallBuildInProgress = false;
+                    return;
+                }
+
+                OnWallLinesBuilt(revision, lines);
+            });
+        });
+    }
+
+    private void OnWallLinesBuilt(int revision, IReadOnlyList<PointF[]> lines)
+    {
+        _wallBuildInProgress = false;
+        if (revision >= _wallRevision)
+        {
+            _wallRevision = revision;
+            _wallLines = lines;
+            _wallLineScreen = new SKPoint[lines.Count][];
+            for (var i = 0; i < lines.Count; i++)
+            {
+                _wallLineScreen[i] = new SKPoint[lines[i].Length];
+            }
+
+            _staticDirty = true;
+            InvalidateSurface();
+        }
+
+        if (_pendingWallPoints is not null && _requestedWallRevision != _wallRevision)
+        {
+            StartWallBuildIfNeeded();
+        }
     }
 
     public void SetRobotPose(Pose2D pose)
@@ -170,6 +233,7 @@ internal sealed class MapCanvasView : SKCanvasView
     {
         _laserHistory.Erase(SKColors.Transparent);
         _drawnLaserCells = 0;
+        _staticDirty = true;
     }
 
     public void ZoomIn() => SetZoomFactor(Math.Min(_zoomFactor * 1.25f, 4f));
@@ -196,19 +260,46 @@ internal sealed class MapCanvasView : SKCanvasView
         }
 
         var center = new SKPoint(width / 2f + _panOffset.X, height / 2f + _panOffset.Y);
+        EnsureStaticLayer(width, height, center, scale);
+        if (_staticBitmap is { } staticBitmap)
+        {
+            var bounds = new SKRect(0, 0, width, height);
+            var sampling = new SKSamplingOptions(SKFilterMode.Nearest, SKMipmapMode.None);
+            canvas.DrawBitmap(staticBitmap, bounds, bounds, sampling, null);
+        }
+
+        DrawRobot(canvas, center, scale, baseScale, width, height);
+    }
+
+    private void EnsureStaticLayer(int width, int height, SKPoint center, float scale)
+    {
+        if (_staticBitmap is null || _staticBitmap.Width != width || _staticBitmap.Height != height)
+        {
+            _staticBitmap?.Dispose();
+            _staticBitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+            _staticDirty = true;
+        }
+
+        if (!_staticDirty)
+        {
+            return;
+        }
+
+        _staticDirty = false;
+        using var canvas = new SKCanvas(_staticBitmap);
+        canvas.Clear(CanvasBackgroundColor);
         DrawGrid(canvas, center, scale, width, height);
         if (_scene is { } scene)
         {
             DrawLaserHistory(canvas, scene, center, scale);
             DrawScan(canvas, scene, center, scale);
-            DrawWallPoints(canvas, scene, center, scale);
+            DrawWallPoints(canvas, center, scale);
             DrawPoints(
                 canvas, scene.TemporaryPoints, center, scale, _temporaryOutlinePaint, _temporaryFillPaint,
                 ref _temporaryPointsBuffer);
         }
 
         DrawLegend(canvas, width);
-        DrawRobot(canvas, center, scale, baseScale, width, height);
     }
 
     private void OnTouch(object? sender, SKTouchEventArgs e)
@@ -248,6 +339,7 @@ internal sealed class MapCanvasView : SKCanvasView
                         _panOffset.X + e.Location.X - previous.X,
                         _panOffset.Y + e.Location.Y - previous.Y);
                     _touches[e.Id] = e.Location;
+                    _staticDirty = true;
                     InvalidateSurface();
                 }
                 else if (_touches.Count >= 2)
@@ -265,6 +357,7 @@ internal sealed class MapCanvasView : SKCanvasView
                     _panOffset = new SKPoint(
                         _panOffset.X + newCenter.X - oldCenter.X,
                         _panOffset.Y + newCenter.Y - oldCenter.Y);
+                    _staticDirty = true;
                     if (oldDistance > 0 && newDistance > 0)
                     {
                         SetZoomFactor(_zoomFactor * newDistance / oldDistance, newCenter, invalidate: false);
@@ -281,6 +374,7 @@ internal sealed class MapCanvasView : SKCanvasView
                     if (SKPoint.Distance(e.Location, _legendPressLocation) <= LegendTapSlop * _density)
                     {
                         _legendExpanded = !_legendExpanded;
+                        _staticDirty = true;
                         InvalidateSurface();
                     }
 
@@ -363,20 +457,8 @@ internal sealed class MapCanvasView : SKCanvasView
         canvas.DrawBitmap(_laserHistory, source, destination, sampling, null);
     }
 
-    private void DrawWallPoints(SKCanvas canvas, MapScene scene, SKPoint center, float scale)
+    private void DrawWallPoints(SKCanvas canvas, SKPoint center, float scale)
     {
-        if (_wallLinesDirty)
-        {
-            _wallLines = WallLineBuilder.Build(scene.WallPoints);
-            _wallLineScreen = new SKPoint[_wallLines.Count][];
-            for (var i = 0; i < _wallLines.Count; i++)
-            {
-                _wallLineScreen[i] = new SKPoint[_wallLines[i].Length];
-            }
-
-            _wallLinesDirty = false;
-        }
-
         if (_wallLines.Count == 0)
         {
             return;
@@ -637,6 +719,7 @@ internal sealed class MapCanvasView : SKCanvasView
         }
 
         _zoomFactor = zoomFactor;
+        _staticDirty = true;
         if (invalidate)
         {
             InvalidateSurface();

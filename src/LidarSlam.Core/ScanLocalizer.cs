@@ -17,13 +17,17 @@ internal static class ScanLocalizer
     private const double DistinctDistance = 0.25;
     private const double DistinctDistanceSquared = DistinctDistance * DistinctDistance;
     private const double CostLimit = 0.2;
-    private const double CostLimitSquared = CostLimit * CostLimit;
     private const double InlierDistance = 0.1;
-    private const double InlierDistanceSquared = InlierDistance * InlierDistance;
     private const double MinimumInliers = 0.6;
     private const double AmbiguityMargin = 0.08;
     private const double SymmetryCostTolerance = 0.0005;
+    private const double GridResolutionSquared = SlamSimulator.GridResolution * SlamSimulator.GridResolution;
+    private const double SymmetryCostToleranceCellsSquared = SymmetryCostTolerance / GridResolutionSquared;
+    private static readonly int CostLimitCellsSquared = (int)Math.Round(CostLimit * CostLimit / GridResolutionSquared);
+    private static readonly int InlierDistanceCellsSquared =
+        (int)Math.Round(InlierDistance * InlierDistance / GridResolutionSquared);
     private static readonly int FullRotationSteps = (int)Math.Round(2 * Math.PI / AngleStep);
+    private static readonly TranslationOffset[] TranslationOffsets = CreateTranslationOffsets();
 
     // Tracking runs on the UI thread while USB scans locate on a worker thread, so the scratch stays per thread.
     [ThreadStatic]
@@ -32,9 +36,43 @@ internal static class ScanLocalizer
     [ThreadStatic]
     private static PointF[]? t_samples;
 
+    private static TranslationOffset[] CreateTranslationOffsets()
+    {
+        var steps = (int)Math.Round(SearchRadius / SearchStep);
+        var cellsPerStep = (int)Math.Round(SearchStep / SlamSimulator.GridResolution);
+        var offsets = new List<TranslationOffset>((steps * 2 + 1) * (steps * 2 + 1))
+        {
+            new(0, 0, 0, 0)
+        };
+        for (var x = -steps; x <= steps; x++)
+        {
+            for (var y = -steps; y <= steps; y++)
+            {
+                if (x != 0 || y != 0)
+                {
+                    offsets.Add(new TranslationOffset(x * cellsPerStep, y * cellsPerStep, x * SearchStep, y * SearchStep));
+                }
+            }
+        }
+
+        offsets.Sort((first, second) =>
+        {
+            var distance = (first.X * first.X + first.Y * first.Y)
+                .CompareTo(second.X * second.X + second.Y * second.Y);
+            if (distance != 0)
+            {
+                return distance;
+            }
+
+            var x = first.X.CompareTo(second.X);
+            return x != 0 ? x : first.Y.CompareTo(second.Y);
+        });
+        return offsets.ToArray();
+    }
+
     // The map is never changed here: the pose must fit the walls, not the other way around.
     public static bool TryLocate(
-        IReadOnlyList<PointF> scan, Pose2D previous, double[] distances, out Pose2D pose, out double error)
+        IReadOnlyList<PointF> scan, Pose2D previous, int[] distances, out Pose2D pose, out double error)
     {
         pose = previous;
         error = double.NaN;
@@ -111,16 +149,15 @@ internal static class ScanLocalizer
     }
 
     private static bool TrySearch(
-        PointF[] samples, int sampleCount, Pose2D previous, double[] distances, ReadOnlySpan<double> angles,
+        PointF[] samples, int sampleCount, Pose2D previous, int[] distances, ReadOnlySpan<double> angles,
         SearchScratch scratch, out Pose2D pose, out double error)
     {
         pose = previous;
         error = double.NaN;
 
-        var steps = (int)Math.Round(SearchRadius / SearchStep);
-        var cellsPerStep = (int)Math.Round(SearchStep / SlamSimulator.GridResolution);
         var cellX = scratch.CellX;
         var cellY = scratch.CellY;
+        var cellRow = scratch.CellRow;
         Array.Clear(scratch.QuadrantCounts);
 
         foreach (var angle in angles)
@@ -128,31 +165,47 @@ internal static class ScanLocalizer
             // Every translation step is a whole number of cells, so each point is converted only once.
             var c = Math.Cos(angle);
             var s = Math.Sin(angle);
+            var minX = int.MaxValue;
+            var maxX = int.MinValue;
+            var minY = int.MaxValue;
+            var maxY = int.MinValue;
             for (var i = 0; i < sampleCount; i++)
             {
                 var point = samples[i];
-                cellX[i] = ToCell(previous.X + c * point.X - s * point.Y, SlamSimulator.GridOriginX);
-                cellY[i] = ToCell(previous.Y + s * point.X + c * point.Y, SlamSimulator.GridOriginY);
+                var x = ToCell(previous.X + c * point.X - s * point.Y, SlamSimulator.GridOriginX);
+                var y = ToCell(previous.Y + s * point.X + c * point.Y, SlamSimulator.GridOriginY);
+                cellX[i] = x;
+                cellY[i] = y;
+                cellRow[i] = y * SlamSimulator.GridWidth + x;
+                if (x < minX)
+                {
+                    minX = x;
+                }
+
+                if (x > maxX)
+                {
+                    maxX = x;
+                }
+
+                if (y < minY)
+                {
+                    minY = y;
+                }
+
+                if (y > maxY)
+                {
+                    maxY = y;
+                }
             }
 
             var theta = Wrap(angle);
             var quadrant = QuadrantOf(theta, previous.Theta);
-            OfferCandidate(
-                cellX, cellY, sampleCount, 0, 0, new Pose2D(previous.X, previous.Y, theta), distances, scratch, quadrant);
-            for (var x = -steps; x <= steps; x++)
+            foreach (var offset in TranslationOffsets)
             {
-                for (var y = -steps; y <= steps; y++)
-                {
-                    if (x == 0 && y == 0)
-                    {
-                        continue;
-                    }
-
-                    OfferCandidate(
-                        cellX, cellY, sampleCount, x * cellsPerStep, y * cellsPerStep,
-                        new Pose2D(previous.X + x * SearchStep, previous.Y + y * SearchStep, theta),
-                        distances, scratch, quadrant);
-                }
+                OfferCandidate(
+                    cellX, cellY, cellRow, sampleCount, minX, maxX, minY, maxY,
+                    offset.CellX, offset.CellY, new Pose2D(previous.X + offset.X, previous.Y + offset.Y, theta),
+                    distances, scratch, quadrant);
             }
         }
 
@@ -188,7 +241,7 @@ internal static class ScanLocalizer
         for (var i = 0; i < refinedCount; i++)
         {
             var candidate = refined[i];
-            if (candidate.Cost > best.Cost + SymmetryCostTolerance ||
+            if (candidate.Cost > best.Cost + SymmetryCostToleranceCellsSquared ||
                 AngleBetween(candidate.Pose, best.Pose) <= Math.PI / 4)
             {
                 continue;
@@ -219,13 +272,14 @@ internal static class ScanLocalizer
         }
 
         pose = chosen.Pose;
-        error = chosen.Cost;
+        error = chosen.Cost * GridResolutionSquared;
         return true;
     }
 
     private static void OfferCandidate(
-        int[] cellX, int[] cellY, int sampleCount, int offsetX, int offsetY, Pose2D pose, double[] distances,
-        SearchScratch scratch, int quadrant)
+        int[] cellX, int[] cellY, int[] cellRow, int sampleCount,
+        int minCellX, int maxCellX, int minCellY, int maxCellY,
+        int offsetX, int offsetY, Pose2D pose, int[] distances, SearchScratch scratch, int quadrant)
     {
         var pool = scratch.QuadrantPool[quadrant];
         var count = scratch.QuadrantCounts[quadrant];
@@ -233,29 +287,51 @@ internal static class ScanLocalizer
             ? pool[CandidatesPerQuadrant - 1].Cost * sampleCount
             : double.PositiveInfinity;
 
-        var cost = 0d;
+        var cost = 0;
         var inliers = 0;
-        for (var i = 0; i < sampleCount; i++)
+        if (minCellX + offsetX >= 0 && maxCellX + offsetX < SlamSimulator.GridWidth &&
+            minCellY + offsetY >= 0 && maxCellY + offsetY < SlamSimulator.GridHeight)
         {
-            var x = cellX[i] + offsetX;
-            var y = cellY[i] + offsetY;
-            var distance = x >= 0 && x < SlamSimulator.GridWidth && y >= 0 && y < SlamSimulator.GridHeight
-                ? distances[y * SlamSimulator.GridWidth + x]
-                : double.MaxValue;
-            cost += distance < CostLimitSquared ? distance : CostLimitSquared;
-            if (distance <= InlierDistanceSquared)
+            var offset = offsetY * SlamSimulator.GridWidth + offsetX;
+            for (var i = 0; i < sampleCount; i++)
             {
-                inliers++;
-            }
+                var distance = distances[cellRow[i] + offset];
+                cost += distance < CostLimitCellsSquared ? distance : CostLimitCellsSquared;
+                if (distance <= InlierDistanceCellsSquared)
+                {
+                    inliers++;
+                }
 
-            // A partial sum above the bound can only grow, so this candidate cannot enter the pool.
-            if (cost >= bound)
+                // A partial sum above the bound can only grow, so this candidate cannot enter the pool.
+                if (cost >= bound)
+                {
+                    return;
+                }
+            }
+        }
+        else
+        {
+            for (var i = 0; i < sampleCount; i++)
             {
-                return;
+                var x = cellX[i] + offsetX;
+                var y = cellY[i] + offsetY;
+                var distance = (uint)x < (uint)SlamSimulator.GridWidth && (uint)y < (uint)SlamSimulator.GridHeight
+                    ? distances[y * SlamSimulator.GridWidth + x]
+                    : int.MaxValue;
+                cost += distance < CostLimitCellsSquared ? distance : CostLimitCellsSquared;
+                if (distance <= InlierDistanceCellsSquared)
+                {
+                    inliers++;
+                }
+
+                if (cost >= bound)
+                {
+                    return;
+                }
             }
         }
 
-        InsertCandidate(scratch, quadrant, new Candidate(pose, cost / sampleCount, (double)inliers / sampleCount));
+        InsertCandidate(scratch, quadrant, new Candidate(pose, (double)cost / sampleCount, (double)inliers / sampleCount));
     }
 
     private static void InsertCandidate(SearchScratch scratch, int quadrant, Candidate candidate)
@@ -314,21 +390,48 @@ internal static class ScanLocalizer
     }
 
     private static Candidate Refine(
-        PointF[] samples, int sampleCount, Candidate start, double[] distances, SearchScratch scratch)
+        PointF[] samples, int sampleCount, Candidate start, int[] distances, SearchScratch scratch)
     {
         var best = start;
         var cellX = scratch.CellX;
         var cellY = scratch.CellY;
+        var cellRow = scratch.CellRow;
         for (var angle = -RefineAngleSteps; angle <= RefineAngleSteps; angle++)
         {
             var theta = Wrap(start.Pose.Theta + angle * AngleStep / 4);
             var c = Math.Cos(theta);
             var s = Math.Sin(theta);
+            var minX = int.MaxValue;
+            var maxX = int.MinValue;
+            var minY = int.MaxValue;
+            var maxY = int.MinValue;
             for (var i = 0; i < sampleCount; i++)
             {
                 var point = samples[i];
-                cellX[i] = ToCell(start.Pose.X + c * point.X - s * point.Y, SlamSimulator.GridOriginX);
-                cellY[i] = ToCell(start.Pose.Y + s * point.X + c * point.Y, SlamSimulator.GridOriginY);
+                var x = ToCell(start.Pose.X + c * point.X - s * point.Y, SlamSimulator.GridOriginX);
+                var y = ToCell(start.Pose.Y + s * point.X + c * point.Y, SlamSimulator.GridOriginY);
+                cellX[i] = x;
+                cellY[i] = y;
+                cellRow[i] = y * SlamSimulator.GridWidth + x;
+                if (x < minX)
+                {
+                    minX = x;
+                }
+
+                if (x > maxX)
+                {
+                    maxX = x;
+                }
+
+                if (y < minY)
+                {
+                    minY = y;
+                }
+
+                if (y > maxY)
+                {
+                    maxY = y;
+                }
             }
 
             for (var x = -RefineTranslationSteps; x <= RefineTranslationSteps; x++)
@@ -339,7 +442,9 @@ internal static class ScanLocalizer
                         start.Pose.X + x * SlamSimulator.GridResolution,
                         start.Pose.Y + y * SlamSimulator.GridResolution,
                         theta);
-                    var candidate = Evaluate(cellX, cellY, sampleCount, x, y, pose, distances);
+                    var allInside = minX + x >= 0 && maxX + x < SlamSimulator.GridWidth &&
+                        minY + y >= 0 && maxY + y < SlamSimulator.GridHeight;
+                    var candidate = Evaluate(cellX, cellY, cellRow, sampleCount, x, y, pose, distances, allInside);
                     if (candidate.Cost < best.Cost)
                     {
                         best = candidate;
@@ -352,25 +457,42 @@ internal static class ScanLocalizer
     }
 
     private static Candidate Evaluate(
-        int[] cellX, int[] cellY, int sampleCount, int offsetX, int offsetY, Pose2D pose, double[] distances)
+        int[] cellX, int[] cellY, int[] cellRow, int sampleCount, int offsetX, int offsetY, Pose2D pose,
+        int[] distances, bool allInside)
     {
-        var cost = 0d;
+        var cost = 0;
         var inliers = 0;
-        for (var i = 0; i < sampleCount; i++)
+        if (allInside)
         {
-            var x = cellX[i] + offsetX;
-            var y = cellY[i] + offsetY;
-            var distance = x >= 0 && x < SlamSimulator.GridWidth && y >= 0 && y < SlamSimulator.GridHeight
-                ? distances[y * SlamSimulator.GridWidth + x]
-                : double.MaxValue;
-            cost += distance < CostLimitSquared ? distance : CostLimitSquared;
-            if (distance <= InlierDistanceSquared)
+            var offset = offsetY * SlamSimulator.GridWidth + offsetX;
+            for (var i = 0; i < sampleCount; i++)
             {
-                inliers++;
+                var distance = distances[cellRow[i] + offset];
+                cost += distance < CostLimitCellsSquared ? distance : CostLimitCellsSquared;
+                if (distance <= InlierDistanceCellsSquared)
+                {
+                    inliers++;
+                }
+            }
+        }
+        else
+        {
+            for (var i = 0; i < sampleCount; i++)
+            {
+                var x = cellX[i] + offsetX;
+                var y = cellY[i] + offsetY;
+                var distance = (uint)x < (uint)SlamSimulator.GridWidth && (uint)y < (uint)SlamSimulator.GridHeight
+                    ? distances[y * SlamSimulator.GridWidth + x]
+                    : int.MaxValue;
+                cost += distance < CostLimitCellsSquared ? distance : CostLimitCellsSquared;
+                if (distance <= InlierDistanceCellsSquared)
+                {
+                    inliers++;
+                }
             }
         }
 
-        return new Candidate(pose, cost / sampleCount, (double)inliers / sampleCount);
+        return new Candidate(pose, (double)cost / sampleCount, (double)inliers / sampleCount);
     }
 
     private static int ToCell(double value, double origin) =>
@@ -395,12 +517,15 @@ internal static class ScanLocalizer
 
     private readonly record struct Candidate(Pose2D Pose, double Cost, double Inliers);
 
+    private readonly record struct TranslationOffset(int CellX, int CellY, double X, double Y);
+
     private sealed class SearchScratch
     {
         public SearchScratch()
         {
             CellX = new int[MaximumSamples];
             CellY = new int[MaximumSamples];
+            CellRow = new int[MaximumSamples];
             for (var quadrant = 0; quadrant < QuadrantPool.Length; quadrant++)
             {
                 QuadrantPool[quadrant] = new Candidate[QuadrantPoolSize];
@@ -410,6 +535,7 @@ internal static class ScanLocalizer
         public double[] Angles { get; } = new double[FullRotationSteps];
         public int[] CellX { get; }
         public int[] CellY { get; }
+        public int[] CellRow { get; }
         public Candidate[][] QuadrantPool { get; } = new Candidate[4][];
         public int[] QuadrantCounts { get; } = new int[4];
         public Candidate[] SortedPool { get; } = new Candidate[QuadrantPoolSize + 1];

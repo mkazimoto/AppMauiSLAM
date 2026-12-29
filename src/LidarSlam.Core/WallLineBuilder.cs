@@ -10,6 +10,9 @@ internal static class WallLineBuilder
     private const int HoughRhoBins = 401;
     private const double HoughRhoMin = -10;
     private const double HoughRhoResolution = 0.05;
+    private const double HoughInvRhoResolution = 1.0 / HoughRhoResolution;
+    private const int MaxPointBinCount = 1_000_000;
+    private const ushort InvalidRhoIndex = ushort.MaxValue;
     private const double HoughDetectBand = 0.085;
     private const double HoughConsumeBand = 0.12;
     private const double HoughMinLength = 0.4;
@@ -20,6 +23,9 @@ internal static class WallLineBuilder
 
     [ThreadStatic]
     private static HoughScratch? _houghScratch;
+
+    [ThreadStatic]
+    private static BuildScratch? _buildScratch;
 
     private static double[] CreateHoughCos()
     {
@@ -50,28 +56,36 @@ internal static class WallLineBuilder
             return Array.Empty<PointF[]>();
         }
 
-        var cellIndices = new Dictionary<long, int>();
-        var points = new List<PointF>();
+        var work = _buildScratch ??= new BuildScratch();
+        var cellIndices = work.CellIndices;
+        var points = work.Points;
+        cellIndices.Clear();
+        points.Clear();
         for (var i = 0; i < wallPoints.Count; i++)
         {
             var point = wallPoints[i];
             var x = (int)Math.Round((point.X - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution);
             var y = (int)Math.Round((point.Y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution);
             var key = PackCell(x, y);
-            if (cellIndices.ContainsKey(key))
+            if (!cellIndices.TryAdd(key, points.Count))
             {
                 continue;
             }
 
-            cellIndices.Add(key, points.Count);
             points.Add(ToWorld(x, y));
         }
 
-        var remaining = new bool[points.Count];
-        Array.Fill(remaining, true);
+        var remaining = work.Remaining;
+        if (remaining.Length < points.Count)
+        {
+            remaining = work.Remaining = new bool[Math.Max(points.Count, remaining.Length * 2)];
+        }
+
+        Array.Fill(remaining, true, 0, points.Count);
         var lines = new List<PointF[]>();
         ExtractStraightLines(points, remaining, lines);
-        var leftover = new List<PointF>();
+        var leftover = work.Leftover;
+        leftover.Clear();
         for (var i = 0; i < points.Count; i++)
         {
             if (remaining[i])
@@ -93,10 +107,67 @@ internal static class WallLineBuilder
     {
         var scratch = _houghScratch ??= new HoughScratch();
         var accumulator = scratch.Accumulator;
+        var ignored = scratch.Ignored;
         var projections = scratch.Projections;
+        var requiredBins = points.Count * HoughAngleBins;
+        var useRecordedBins = requiredBins <= MaxPointBinCount;
+        ushort[]? pointBins = null;
+        if (useRecordedBins)
+        {
+            pointBins = scratch.PointBins;
+            if (pointBins.Length < requiredBins)
+            {
+                pointBins = scratch.PointBins = new ushort[requiredBins];
+            }
+        }
+
+        Array.Clear(accumulator);
+        if (pointBins is not null)
+        {
+            for (var i = 0; i < points.Count; i++)
+            {
+                AccumulateRecordedPoint(accumulator, pointBins, i * HoughAngleBins, points[i]);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < points.Count; i++)
+            {
+                AccumulatePoint(accumulator, points[i], 1);
+            }
+        }
+
+        var searchRound = NextSearchRound(scratch);
         while (true)
         {
-            Array.Clear(accumulator);
+            var peak = -1;
+            var peakCount = 0;
+            for (var i = 0; i < accumulator.Length; i++)
+            {
+                if (ignored[i] == searchRound)
+                {
+                    continue;
+                }
+
+                var value = accumulator[i];
+                if (value > peakCount)
+                {
+                    peakCount = value;
+                    peak = i;
+                }
+            }
+
+            if (peak < 0 || peakCount < HoughMinSupport)
+            {
+                break;
+            }
+
+            ignored[peak] = searchRound;
+            var peakAngle = peak / HoughRhoBins;
+            var peakRho = HoughRhoMin + (peak % HoughRhoBins) * HoughRhoResolution;
+            var cos = HoughCos[peakAngle];
+            var sin = HoughSin[peakAngle];
+            projections.Clear();
             for (var i = 0; i < points.Count; i++)
             {
                 if (!remaining[i])
@@ -106,178 +177,203 @@ internal static class WallLineBuilder
 
                 var x = points[i].X;
                 var y = points[i].Y;
-                for (var angle = 0; angle < HoughAngleBins; angle++)
-                {
-                    var rho = x * HoughCos[angle] + y * HoughSin[angle];
-                    var rhoIndex = (int)Math.Round((rho - HoughRhoMin) / HoughRhoResolution);
-                    if ((uint)rhoIndex < HoughRhoBins)
-                    {
-                        accumulator[angle * HoughRhoBins + rhoIndex]++;
-                    }
-                }
-            }
-
-            var extracted = false;
-            while (true)
-            {
-                var peak = -1;
-                var peakCount = 0;
-                for (var i = 0; i < accumulator.Length; i++)
-                {
-                    if (accumulator[i] > peakCount)
-                    {
-                        peakCount = accumulator[i];
-                        peak = i;
-                    }
-                }
-
-                if (peak < 0 || peakCount < HoughMinSupport)
-                {
-                    break;
-                }
-
-                accumulator[peak] = 0;
-                var peakAngle = peak / HoughRhoBins;
-                var peakRho = HoughRhoMin + (peak % HoughRhoBins) * HoughRhoResolution;
-                var cos = HoughCos[peakAngle];
-                var sin = HoughSin[peakAngle];
-                projections.Clear();
-                for (var i = 0; i < points.Count; i++)
-                {
-                    if (!remaining[i])
-                    {
-                        continue;
-                    }
-
-                    var x = points[i].X;
-                    var y = points[i].Y;
-                    if (Math.Abs(x * cos + y * sin - peakRho) > HoughDetectBand)
-                    {
-                        continue;
-                    }
-
-                    projections.Add((-x * sin + y * cos, i));
-                }
-
-                projections.Sort((first, second) => first.T.CompareTo(second.T));
-                var bestStart = -1;
-                var bestEnd = -1;
-                var bestSpan = 0.0;
-                for (var start = 0; start < projections.Count;)
-                {
-                    var end = start;
-                    while (end + 1 < projections.Count &&
-                        projections[end + 1].T - projections[end].T <= MaxWallGap)
-                    {
-                        end++;
-                    }
-
-                    var span = projections[end].T - projections[start].T;
-                    if (end - start + 1 >= HoughMinSupport && span > bestSpan)
-                    {
-                        bestSpan = span;
-                        bestStart = start;
-                        bestEnd = end;
-                    }
-
-                    start = end + 1;
-                }
-
-                if (bestStart < 0 || bestSpan < HoughMinLength)
+                if (Math.Abs(x * cos + y * sin - peakRho) > HoughDetectBand)
                 {
                     continue;
                 }
 
-                var sumX = 0.0;
-                var sumY = 0.0;
-                var count = bestEnd - bestStart + 1;
-                for (var i = bestStart; i <= bestEnd; i++)
+                projections.Add((-x * sin + y * cos, i));
+            }
+
+            projections.Sort((first, second) => first.T.CompareTo(second.T));
+            var bestStart = -1;
+            var bestEnd = -1;
+            var bestSpan = 0.0;
+            for (var start = 0; start < projections.Count;)
+            {
+                var end = start;
+                while (end + 1 < projections.Count &&
+                    projections[end + 1].T - projections[end].T <= MaxWallGap)
                 {
-                    var point = points[projections[i].Index];
-                    sumX += point.X;
-                    sumY += point.Y;
+                    end++;
                 }
 
-                var centerX = sumX / count;
-                var centerY = sumY / count;
-                var xx = 0.0;
-                var xy = 0.0;
-                var yy = 0.0;
-                for (var i = bestStart; i <= bestEnd; i++)
+                var span = projections[end].T - projections[start].T;
+                if (end - start + 1 >= HoughMinSupport && span > bestSpan)
                 {
-                    var point = points[projections[i].Index];
-                    var dx = point.X - centerX;
-                    var dy = point.Y - centerY;
-                    xx += dx * dx;
-                    xy += dx * dy;
-                    yy += dy * dy;
+                    bestSpan = span;
+                    bestStart = start;
+                    bestEnd = end;
                 }
 
-                var directionAngle = 0.5 * Math.Atan2(2 * xy, xx - yy);
-                var dirX = Math.Cos(directionAngle);
-                var dirY = Math.Sin(directionAngle);
-                var normalX = -dirY;
-                var normalY = dirX;
-                var minT = double.PositiveInfinity;
-                var maxT = double.NegativeInfinity;
-                var residualSum = 0.0;
-                for (var i = bestStart; i <= bestEnd; i++)
-                {
-                    var point = points[projections[i].Index];
-                    var dx = point.X - centerX;
-                    var dy = point.Y - centerY;
-                    var t = dx * dirX + dy * dirY;
-                    minT = Math.Min(minT, t);
-                    maxT = Math.Max(maxT, t);
-                    var residual = dx * normalX + dy * normalY;
-                    residualSum += residual * residual;
-                }
+                start = end + 1;
+            }
 
-                if (maxT - minT < HoughMinLength ||
-                    Math.Sqrt(residualSum / count) > HoughConsumeBand)
+            if (bestStart < 0 || bestSpan < HoughMinLength)
+            {
+                continue;
+            }
+
+            var sumX = 0.0;
+            var sumY = 0.0;
+            var count = bestEnd - bestStart + 1;
+            for (var i = bestStart; i <= bestEnd; i++)
+            {
+                var point = points[projections[i].Index];
+                sumX += point.X;
+                sumY += point.Y;
+            }
+
+            var centerX = sumX / count;
+            var centerY = sumY / count;
+            var xx = 0.0;
+            var xy = 0.0;
+            var yy = 0.0;
+            for (var i = bestStart; i <= bestEnd; i++)
+            {
+                var point = points[projections[i].Index];
+                var dx = point.X - centerX;
+                var dy = point.Y - centerY;
+                xx += dx * dx;
+                xy += dx * dy;
+                yy += dy * dy;
+            }
+
+            var directionAngle = 0.5 * Math.Atan2(2 * xy, xx - yy);
+            var dirX = Math.Cos(directionAngle);
+            var dirY = Math.Sin(directionAngle);
+            var normalX = -dirY;
+            var normalY = dirX;
+            var minT = double.PositiveInfinity;
+            var maxT = double.NegativeInfinity;
+            var residualSum = 0.0;
+            for (var i = bestStart; i <= bestEnd; i++)
+            {
+                var point = points[projections[i].Index];
+                var dx = point.X - centerX;
+                var dy = point.Y - centerY;
+                var t = dx * dirX + dy * dirY;
+                minT = Math.Min(minT, t);
+                maxT = Math.Max(maxT, t);
+                var residual = dx * normalX + dy * normalY;
+                residualSum += residual * residual;
+            }
+
+            if (maxT - minT < HoughMinLength ||
+                Math.Sqrt(residualSum / count) > HoughConsumeBand)
+            {
+                continue;
+            }
+
+            for (var i = 0; i < points.Count; i++)
+            {
+                if (!remaining[i])
                 {
                     continue;
                 }
 
-                for (var i = 0; i < points.Count; i++)
+                var point = points[i];
+                var dx = point.X - centerX;
+                var dy = point.Y - centerY;
+                var perpendicular = dx * normalX + dy * normalY;
+                if (Math.Abs(perpendicular) > HoughConsumeBand)
                 {
-                    if (!remaining[i])
-                    {
-                        continue;
-                    }
-
-                    var point = points[i];
-                    var dx = point.X - centerX;
-                    var dy = point.Y - centerY;
-                    var perpendicular = dx * normalX + dy * normalY;
-                    if (Math.Abs(perpendicular) > HoughConsumeBand)
-                    {
-                        continue;
-                    }
-
-                    var along = dx * dirX + dy * dirY;
-                    if (along < minT - MaxWallGap || along > maxT + MaxWallGap)
-                    {
-                        continue;
-                    }
-
-                    remaining[i] = false;
+                    continue;
                 }
 
-                lines.Add(
-                [
-                    new PointF((float)(centerX + dirX * minT), (float)(centerY + dirY * minT)),
-                    new PointF((float)(centerX + dirX * maxT), (float)(centerY + dirY * maxT))
-                ]);
-                extracted = true;
-                break;
+                var along = dx * dirX + dy * dirY;
+                if (along < minT - MaxWallGap || along > maxT + MaxWallGap)
+                {
+                    continue;
+                }
+
+                remaining[i] = false;
+                if (pointBins is not null)
+                {
+                    SubtractRecordedPoint(accumulator, pointBins, i * HoughAngleBins);
+                }
+                else
+                {
+                    AccumulatePoint(accumulator, point, -1);
+                }
             }
 
-            if (!extracted)
-            {
-                break;
-            }
+            lines.Add(
+            [
+                new PointF((float)(centerX + dirX * minT), (float)(centerY + dirY * minT)),
+                new PointF((float)(centerX + dirX * maxT), (float)(centerY + dirY * maxT))
+            ]);
+            searchRound = NextSearchRound(scratch);
         }
+    }
+
+    private static void AccumulatePoint(int[] accumulator, PointF point, int delta)
+    {
+        var x = point.X;
+        var y = point.Y;
+        var offset = 0;
+        for (var angle = 0; angle < HoughAngleBins; angle++)
+        {
+            var rho = x * HoughCos[angle] + y * HoughSin[angle];
+            var rhoIndex = (int)Math.Round((rho - HoughRhoMin) * HoughInvRhoResolution);
+            if ((uint)rhoIndex < HoughRhoBins)
+            {
+                accumulator[offset + rhoIndex] += delta;
+            }
+
+            offset += HoughRhoBins;
+        }
+    }
+
+    private static void AccumulateRecordedPoint(int[] accumulator, ushort[] pointBins, int baseIndex, PointF point)
+    {
+        var x = point.X;
+        var y = point.Y;
+        var offset = 0;
+        for (var angle = 0; angle < HoughAngleBins; angle++)
+        {
+            var rho = x * HoughCos[angle] + y * HoughSin[angle];
+            var rhoIndex = (int)Math.Round((rho - HoughRhoMin) * HoughInvRhoResolution);
+            if ((uint)rhoIndex < HoughRhoBins)
+            {
+                accumulator[offset + rhoIndex]++;
+                pointBins[baseIndex + angle] = (ushort)rhoIndex;
+            }
+            else
+            {
+                pointBins[baseIndex + angle] = InvalidRhoIndex;
+            }
+
+            offset += HoughRhoBins;
+        }
+    }
+
+    private static void SubtractRecordedPoint(int[] accumulator, ushort[] pointBins, int baseIndex)
+    {
+        var offset = 0;
+        for (var angle = 0; angle < HoughAngleBins; angle++)
+        {
+            var rhoIndex = pointBins[baseIndex + angle];
+            if (rhoIndex != InvalidRhoIndex)
+            {
+                accumulator[offset + rhoIndex]--;
+            }
+
+            offset += HoughRhoBins;
+        }
+    }
+
+    private static int NextSearchRound(HoughScratch scratch)
+    {
+        var round = scratch.SearchRound + 1;
+        if (round == int.MaxValue)
+        {
+            Array.Clear(scratch.Ignored);
+            round = 1;
+        }
+
+        scratch.SearchRound = round;
+        return round;
     }
 
     private static void ExtendIntersections(List<PointF[]> lines)
@@ -676,6 +772,17 @@ internal static class WallLineBuilder
     private sealed class HoughScratch
     {
         public int[] Accumulator { get; } = new int[HoughAngleBins * HoughRhoBins];
+        public int[] Ignored { get; } = new int[HoughAngleBins * HoughRhoBins];
+        public ushort[] PointBins { get; set; } = [];
         public List<(double T, int Index)> Projections { get; } = new();
+        public int SearchRound { get; set; }
+    }
+
+    private sealed class BuildScratch
+    {
+        public Dictionary<long, int> CellIndices { get; } = new();
+        public List<PointF> Points { get; } = new();
+        public bool[] Remaining { get; set; } = [];
+        public List<PointF> Leftover { get; } = new();
     }
 }

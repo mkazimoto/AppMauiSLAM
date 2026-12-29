@@ -108,10 +108,11 @@ public sealed class ScanLocalizerTests
         return nearest;
     }
 
-    private static double[] BuildRoomDistances()
+    private static int[] BuildRoomDistances()
     {
-        var distances = new double[SlamSimulator.GridWidth * SlamSimulator.GridHeight];
-        const double limit = 0.55 * 0.55;
+        var distances = new int[SlamSimulator.GridWidth * SlamSimulator.GridHeight];
+        const int limitCells = 22 * 22;
+        var resolutionSquared = SlamSimulator.GridResolution * SlamSimulator.GridResolution;
         for (var y = 0; y < SlamSimulator.GridHeight; y++)
         {
             var worldY = SlamSimulator.GridOriginY + y * SlamSimulator.GridResolution;
@@ -133,7 +134,8 @@ public sealed class ScanLocalizerTests
                     squared = dx * dx + dy * dy;
                 }
 
-                distances[y * SlamSimulator.GridWidth + x] = squared > limit ? limit : squared;
+                var cells = (int)Math.Round(squared / resolutionSquared);
+                distances[y * SlamSimulator.GridWidth + x] = cells > limitCells ? limitCells : cells;
             }
         }
 

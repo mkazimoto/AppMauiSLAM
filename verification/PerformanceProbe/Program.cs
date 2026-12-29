@@ -74,6 +74,14 @@ Measure("ScanLocalizer.TryLocate (fallback 180°)", 5, () =>
 Measure("InitialWallAlignment.TryFindRotation", 20, () =>
     InitialWallAlignment.TryFindRotation(currentScan, out _));
 
+var lineSimulator = new SlamSimulator();
+for (var i = 0; i < 500 && !lineSimulator.IsComplete; i++)
+{
+    lineSimulator.Step();
+}
+
+Measure("WallLineBuilder.Build (mapa grande)", 10, () => WallLineBuilder.Build(lineSimulator.WallPoints));
+
 var appliedScans = Enumerable.Range(0, 24)
     .Select(i => new ScanFix(currentScan.ToArray(), true,
         new Pose2D(estimatedPose.X + i * 0.05, estimatedPose.Y, estimatedPose.Theta), 0.01))

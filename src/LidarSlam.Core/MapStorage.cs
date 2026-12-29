@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace LidarSlam.Core;
 
@@ -133,7 +134,7 @@ internal sealed class MapStorage
             throw new InvalidDataException("O arquivo do mapa contém dados inválidos ou incompatíveis.");
         }
 
-        var stamps = ArrayPool<int>.Shared.Rent(cellCount);
+        var stamps = ArrayPool<byte>.Shared.Rent(cellCount);
         try
         {
             Array.Clear(stamps, 0, cellCount);
@@ -146,13 +147,13 @@ internal sealed class MapStorage
         }
         finally
         {
-            ArrayPool<int>.Shared.Return(stamps);
+            ArrayPool<byte>.Shared.Return(stamps);
         }
     }
 
-    private const int WallStamp = 1;
-    private const int TemporaryStamp = 2;
-    private const int LaserStamp = 3;
+    private const byte WallStamp = 1;
+    private const byte TemporaryStamp = 2;
+    private const byte LaserStamp = 3;
 
     private static bool ValidScan(SavedPoint[] scan)
     {
@@ -200,7 +201,7 @@ internal sealed class MapStorage
     private static int ConvertLegacyCell(int index) =>
         index / LegacyGridWidth * 2 * SlamSimulator.GridWidth + index % LegacyGridWidth * 2;
 
-    private static bool ValidCells(int[] cells, int cellCount, int[] stamps, int stamp)
+    private static bool ValidCells(int[] cells, int cellCount, byte[] stamps, byte stamp)
     {
         foreach (var cell in cells)
         {
@@ -227,12 +228,68 @@ internal sealed record SavedMap
     public required int Version { get; init; }
     public required SimulatedMap Environment { get; init; }
     public required Pose2D Pose { get; init; }
+    [JsonConverter(typeof(IntArrayJsonConverter))]
     public required int[] WallCells { get; init; }
+    [JsonConverter(typeof(IntArrayJsonConverter))]
     public int[] TemporaryCells { get; init; } = [];
+    [JsonConverter(typeof(IntArrayJsonConverter))]
     public required int[] LaserCells { get; init; }
     public required SavedPoint[] Scan { get; init; }
     public required int ScanCount { get; init; }
     public required double? MatchError { get; init; }
+}
+
+internal sealed class IntArrayJsonConverter : JsonConverter<int[]>
+{
+    public override int[] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            throw new JsonException("Esperado um array de inteiros.");
+        }
+
+        var buffer = ArrayPool<int>.Shared.Rent(1024);
+        var count = 0;
+        try
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndArray)
+                {
+                    var result = new int[count];
+                    Array.Copy(buffer, result, count);
+                    return result;
+                }
+
+                if (count == buffer.Length)
+                {
+                    var next = ArrayPool<int>.Shared.Rent(buffer.Length * 2);
+                    Array.Copy(buffer, next, count);
+                    ArrayPool<int>.Shared.Return(buffer);
+                    buffer = next;
+                }
+
+                buffer[count++] = reader.GetInt32();
+            }
+
+            throw new JsonException("Array de inteiros incompleto.");
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(buffer);
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, int[] value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        foreach (var item in value)
+        {
+            writer.WriteNumberValue(item);
+        }
+
+        writer.WriteEndArray();
+    }
 }
 
 internal readonly record struct SavedPoint(float X, float Y);

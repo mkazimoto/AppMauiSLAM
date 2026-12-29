@@ -145,7 +145,11 @@ internal sealed class AutonomousNavigator
             _pendingScans++;
             if (_pendingScans < MaxPendingScans)
             {
-                Status = $"{PhaseName()}: aguardando o robô executar {RobotCommandProtocol.ToWire(pending)}";
+                if (_pendingScans == 1)
+                {
+                    Status = $"{PhaseName()}: aguardando o robô executar {RobotCommandProtocol.ToWire(pending)}";
+                }
+
                 return null;
             }
 
@@ -408,13 +412,21 @@ internal sealed class AutonomousNavigator
             var maxY = Math.Min(CoarseHeight - 1, baseY + radius);
             for (var cy = minY; cy <= maxY; cy++)
             {
+                var dy = (cy + 0.5 - centerY) * CoarseResolution;
+                var dySquared = dy * dy;
+                var row = cy * CoarseWidth;
                 for (var cx = minX; cx <= maxX; cx++)
                 {
-                    var dx = (cx + 0.5 - centerX) * CoarseResolution;
-                    var dy = (cy + 0.5 - centerY) * CoarseResolution;
-                    if (dx * dx + dy * dy <= clearanceSquared)
+                    var cell = row + cx;
+                    if (_blocked[cell])
                     {
-                        _blocked[cy * CoarseWidth + cx] = true;
+                        continue;
+                    }
+
+                    var dx = (cx + 0.5 - centerX) * CoarseResolution;
+                    if (dx * dx + dySquared <= clearanceSquared)
+                    {
+                        _blocked[cell] = true;
                     }
                 }
             }

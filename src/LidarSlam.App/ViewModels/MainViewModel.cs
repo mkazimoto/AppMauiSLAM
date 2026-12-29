@@ -33,6 +33,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _suppressControllerEvents;
     private bool _suppressMapSelection;
     private bool _stepInProgress;
+    private bool _changingMap;
+    private int _simulationGeneration;
     private bool _completionPending;
     private bool _runPaused;
     private bool _runCompleted;
@@ -280,7 +282,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _animationTimer.Tick += (_, _) => UpdateAnimation();
 
         _suppressControllerEvents = true;
-        _controller.LoadInitialMap();
+        await _controller.LoadInitialMapAsync();
         _suppressControllerEvents = false;
         RefreshAfterDirectChange();
         await RefreshDevicesAsync();
@@ -300,6 +302,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         var wasRunning = _animationTimer?.IsRunning == true;
         _isForeground = false;
+        _simulationGeneration++;
         _controller.SetExternalInputPaused(true);
         _timer?.Stop();
         _animationTimer?.Stop();
@@ -399,22 +402,45 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void ChangeMap(MapOption? option)
     {
-        if (option is null || _controller.IsUsbConnected || option.Map == _controller.Simulator.CurrentMap)
+        if (option is null || _controller.IsUsbConnected || option.Map == _controller.Simulator.CurrentMap || _changingMap)
         {
             RevertMapSelection();
             return;
         }
 
-        StopSimulation();
-        _suppressControllerEvents = true;
-        var changed = _controller.ChangeMap(option.Map);
-        _suppressControllerEvents = false;
-        if (!changed)
-        {
-            RevertMapSelection();
-        }
+        _ = ChangeMapAsync(option);
+    }
 
-        RefreshAfterDirectChange();
+    private async Task ChangeMapAsync(MapOption option)
+    {
+        _changingMap = true;
+        UpdateControlStates();
+        try
+        {
+            StopSimulation();
+            _suppressControllerEvents = true;
+            bool changed;
+            try
+            {
+                changed = await _controller.ChangeMapAsync(option.Map);
+            }
+            finally
+            {
+                _suppressControllerEvents = false;
+            }
+
+            if (!changed)
+            {
+                RevertMapSelection();
+            }
+
+            RefreshAfterDirectChange();
+        }
+        finally
+        {
+            _changingMap = false;
+            UpdateControlStates();
+        }
     }
 
     private void RevertMapSelection()
@@ -427,23 +453,43 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void AdvanceSimulation()
     {
-        _animationStart = _robotPose;
+        if (_stepInProgress || _timer is null || _controller.IsUsbConnected)
+        {
+            return;
+        }
+
         _stepInProgress = true;
+        var generation = _simulationGeneration;
+        _ = RunSimulationStepAsync(generation);
+    }
+
+    private async Task RunSimulationStepAsync(int generation)
+    {
         bool completed;
         try
         {
-            completed = _controller.StepSimulation();
+            completed = await _controller.StepSimulationAsync();
+        }
+        catch (InvalidOperationException)
+        {
+            completed = false;
         }
         finally
         {
             _stepInProgress = false;
         }
 
+        if (generation != _simulationGeneration || _controller.IsUsbConnected)
+        {
+            return;
+        }
+
+        _animationStart = _robotPose;
         _animationTarget = _controller.Simulator.EstimatedPose;
         _animationClock.Restart();
         if (completed)
         {
-            _timer!.Stop();
+            _timer?.Stop();
             _completionPending = true;
         }
 
@@ -613,6 +659,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void StopSimulation()
     {
+        _simulationGeneration++;
         _timer?.Stop();
         _animationTimer?.Stop();
         _animationClock.Reset();
@@ -683,11 +730,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var connected = _controller.IsUsbConnected;
         var navigationActive = _controller.Navigator.IsActive;
         IsSimulationControlsEnabled = !connected;
-        MapSelectorEnabled = !connected && !_isConnecting;
+        MapSelectorEnabled = !connected && !_isConnecting && !_changingMap;
         DeviceSelectorEnabled = !connected && !_isConnecting;
         BaudSelectorEnabled = !connected && !_isConnecting;
         UsbButtonEnabled = !_isConnecting;
-        ResetButtonEnabled = !connected && !_isConnecting;
+        ResetButtonEnabled = !connected && !_isConnecting && !_changingMap;
         NavigationButtonEnabled = connected && !_isConnecting;
         ManualCommandsEnabled = connected && !navigationActive && !_isConnecting;
 

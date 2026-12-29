@@ -6,12 +6,16 @@ namespace LidarSlam.Core;
 internal sealed class WallMap
 {
     private const double MatchDistance = 0.55;
-    private const double MatchDistanceSquared = MatchDistance * MatchDistance;
     private const double WallMergeDistance = 0.05;
     private const double WallMergeDistanceSquared = WallMergeDistance * WallMergeDistance;
     private const double WallCorrectionRangeRatio = 0.75;
     private const double WallCorrectionRangeScale = 0.02;
     private const double WallCorrectionMaxDistance = 0.12;
+    private const double WallCorrectionMaxDistanceSquared = WallCorrectionMaxDistance * WallCorrectionMaxDistance;
+    private static readonly int MatchDistanceCells = (int)Math.Round(MatchDistance / GridResolution);
+    private static readonly int MatchDistanceCellsSquared = MatchDistanceCells * MatchDistanceCells;
+    private static readonly int WallMergeDistanceCells = (int)Math.Round(WallMergeDistance / GridResolution);
+    private static readonly int WallMergeDistanceCellsSquared = WallMergeDistanceCells * WallMergeDistanceCells;
     private const byte MaxCellConfidence = 6;
     private const byte FixedWallConfidence = 3;
     private const double FreeSpaceEndpointClearance = 0.25;
@@ -34,12 +38,17 @@ internal sealed class WallMap
     private static readonly int MatchRadiusCells = (int)Math.Ceiling(MatchDistance / GridResolution);
     private static readonly int WallCorrectionRadiusCells =
         (int)Math.Ceiling(WallCorrectionMaxDistance / GridResolution);
-    private static readonly int[] DistanceSquaredOffsets = CreateDistanceSquaredOffsets();
+    private static readonly int MatchDxRadius = (int)Math.Floor(Math.Sqrt(MatchDistanceCellsSquared - 1));
+    private static readonly int[] MatchDxByDy = CreateMatchDxByDy();
+    private static readonly CellOffset[] WallCorrectionOffsets =
+        CreateCircleOffsets(WallCorrectionRadiusCells, WallCorrectionMaxDistanceSquared);
+    private static readonly CellOffset[] WallMergeOffsets =
+        CreateCircleOffsets(WallMergeRadiusCells, WallMergeDistanceSquared + 1e-6);
 
-    private readonly List<PointF> _mapPoints = [];
-    private readonly List<PointF> _wallPoints = [];
-    private readonly List<PointF> _temporaryPoints = [];
-    private readonly List<int> _occupiedCells = [];
+    private readonly List<PointF> _mapPoints = new(4096);
+    private readonly List<PointF> _wallPoints = new(4096);
+    private readonly List<PointF> _temporaryPoints = new(256);
+    private readonly List<int> _occupiedCells = new(4096);
     private readonly byte[] _confidence = new byte[GridWidth * GridHeight];
     // Smallest beam range that has supported each cell; closer beams are more precise and can correct it.
     private readonly float[] _cellRange = new float[GridWidth * GridHeight];
@@ -47,14 +56,14 @@ internal sealed class WallMap
     private readonly int[] _lastFreeStamp = new int[GridWidth * GridHeight];
     private readonly int[] _lastCreditedStamp = new int[GridWidth * GridHeight];
     private readonly int[] _lastAddedStamp = new int[GridWidth * GridHeight];
-    private readonly List<int> _laserCells = [];
+    private readonly List<int> _laserCells = new(262144);
     private readonly bool[] _seenLaserCells = new bool[GridWidth * GridHeight];
-    private readonly double[] _mapDistances = new double[GridWidth * GridHeight];
+    private readonly int[] _mapDistances = new int[GridWidth * GridHeight];
     private readonly int[] _distanceTransform = new int[GridWidth * GridHeight];
     private readonly int[] _distanceTransformTransposed = new int[GridHeight * GridWidth];
     private readonly int[] _mapDistancesTransposed = new int[GridHeight * GridWidth];
     private readonly int[] _processedStamp = new int[GridWidth * GridHeight];
-    private readonly List<int> _addedCells = [];
+    private readonly List<int> _addedCells = new(256);
     private int[] _endpointX = new int[DefaultEndpointCapacity];
     private int[] _endpointY = new int[DefaultEndpointCapacity];
     private float[] _endpointRange = new float[DefaultEndpointCapacity];
@@ -72,18 +81,38 @@ internal sealed class WallMap
     public int WallRevision { get; private set; }
     public int RemovedObstacleCells { get; private set; }
     public IReadOnlyList<int> LaserCells => _laserCells;
-    public double[] MapDistances => _mapDistances;
+    public int[] MapDistances => _mapDistances;
 
-    private static int[] CreateDistanceSquaredOffsets()
+    private static int[] CreateMatchDxByDy()
     {
-        var offsets = new int[MatchRadiusCells * 2 + 1];
-        for (var i = 0; i < offsets.Length; i++)
+        var values = new int[MatchDxRadius * 2 + 1];
+        for (var dy = -MatchDxRadius; dy <= MatchDxRadius; dy++)
         {
-            var offset = i - MatchRadiusCells;
-            offsets[i] = offset * offset;
+            var remaining = MatchDistanceCellsSquared - 1 - dy * dy;
+            values[dy + MatchDxRadius] = remaining <= 0 ? 0 : (int)Math.Sqrt(remaining);
         }
 
-        return offsets;
+        return values;
+    }
+
+    private static CellOffset[] CreateCircleOffsets(int radius, double maxDistanceSquared)
+    {
+        var offsets = new List<CellOffset>();
+        for (var dy = -radius; dy <= radius; dy++)
+        {
+            for (var dx = -radius; dx <= radius; dx++)
+            {
+                var metersX = dx * GridResolution;
+                var metersY = dy * GridResolution;
+                var distanceSquared = metersX * metersX + metersY * metersY;
+                if (distanceSquared <= maxDistanceSquared)
+                {
+                    offsets.Add(new CellOffset(dx, dy, distanceSquared));
+                }
+            }
+        }
+
+        return offsets.ToArray();
     }
 
     public void Reset()
@@ -102,7 +131,7 @@ internal sealed class WallMap
         RemovedObstacleCells = 0;
         _laserCells.Clear();
         Array.Clear(_seenLaserCells);
-        Array.Fill(_mapDistances, MatchDistanceSquared);
+        Array.Fill(_mapDistances, MatchDistanceCellsSquared);
         _mapListsDirty = false;
         _addedCells.Clear();
     }
@@ -253,7 +282,7 @@ internal sealed class WallMap
                 continue;
             }
 
-            if (_mapDistances[index] <= WallMergeDistanceSquared + 1e-6)
+            if (_mapDistances[index] <= WallMergeDistanceCellsSquared)
             {
                 continue;
             }
@@ -299,6 +328,7 @@ internal sealed class WallMap
 
     private void AppendAddedCellsToMapLists()
     {
+        var wallAdded = false;
         foreach (var index in _addedCells)
         {
             if (_confidence[index] == 0)
@@ -315,12 +345,17 @@ internal sealed class WallMap
             if (_confidence[index] >= FixedWallConfidence)
             {
                 _wallPoints.Add(point);
-                WallRevision++;
+                wallAdded = true;
             }
             else
             {
                 _temporaryPoints.Add(point);
             }
+        }
+
+        if (wallAdded)
+        {
+            WallRevision++;
         }
     }
 
@@ -332,29 +367,29 @@ internal sealed class WallMap
             return;
         }
 
-        var offsets = DistanceSquaredOffsets;
+        var radius = MatchDxRadius;
+        var dxByDy = MatchDxByDy;
         foreach (var index in _addedCells)
         {
             var centerX = index % GridWidth;
             var centerY = index / GridWidth;
-            var minX = Math.Max(0, centerX - MatchRadiusCells);
-            var maxX = Math.Min(GridWidth - 1, centerX + MatchRadiusCells);
-            var minY = Math.Max(0, centerY - MatchRadiusCells);
-            var maxY = Math.Min(GridHeight - 1, centerY + MatchRadiusCells);
-            for (var y = minY; y <= maxY; y++)
+            for (var dy = -radius; dy <= radius; dy++)
             {
-                var dy = y - centerY;
-                var dySquared = dy * dy;
-                if (dySquared * GridResolution * GridResolution >= MatchDistanceSquared)
+                var y = centerY + dy;
+                if ((uint)y >= (uint)GridHeight)
                 {
                     continue;
                 }
 
+                var maxDx = dxByDy[dy + radius];
+                var minX = Math.Max(0, centerX - maxDx);
+                var maxX = Math.Min(GridWidth - 1, centerX + maxDx);
                 var rowStart = y * GridWidth;
+                var dySquared = dy * dy;
                 for (var x = minX; x <= maxX; x++)
                 {
-                    var distance =
-                        (offsets[x - centerX + MatchRadiusCells] + dySquared) * GridResolution * GridResolution;
+                    var dx = x - centerX;
+                    var distance = dx * dx + dySquared;
                     var position = rowStart + x;
                     if (distance < _mapDistances[position])
                     {
@@ -371,7 +406,7 @@ internal sealed class WallMap
     {
         if (_occupiedCells.Count == 0)
         {
-            Array.Fill(_mapDistances, MatchDistanceSquared);
+            Array.Fill(_mapDistances, MatchDistanceCellsSquared);
             return true;
         }
 
@@ -447,8 +482,9 @@ internal sealed class WallMap
             var output = scratch.Output;
             for (var y = updateY0; y <= updateY1; y++)
             {
-                var distance = output[y - regionY0] * GridResolution * GridResolution;
-                _mapDistances[y * GridWidth + x] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
+                var distance = output[y - regionY0];
+                _mapDistances[y * GridWidth + x] =
+                    distance > MatchDistanceCellsSquared ? MatchDistanceCellsSquared : distance;
             }
         }
 
@@ -461,44 +497,40 @@ internal sealed class WallMap
     {
         var bestCandidate = -1;
         var bestDistance = double.PositiveInfinity;
-        var minY = Math.Max(0, targetY - WallCorrectionRadiusCells);
-        var maxY = Math.Min(GridHeight - 1, targetY + WallCorrectionRadiusCells);
-        var minX = Math.Max(0, targetX - WallCorrectionRadiusCells);
-        var maxX = Math.Min(GridWidth - 1, targetX + WallCorrectionRadiusCells);
-        for (var y = minY; y <= maxY; y++)
+        foreach (var offset in WallCorrectionOffsets)
         {
-            var dy = (y - targetY) * GridResolution;
-            var dySquared = dy * dy;
-            var rowStart = y * GridWidth;
-            for (var x = minX; x <= maxX; x++)
+            var x = targetX + offset.Dx;
+            var y = targetY + offset.Dy;
+            if ((uint)x >= (uint)GridWidth || (uint)y >= (uint)GridHeight)
             {
-                var candidate = rowStart + x;
-                if (_confidence[candidate] == 0 ||
-                    _lastAddedStamp[candidate] == stamp ||
-                    _lastHitStamp[candidate] == stamp)
-                {
-                    continue;
-                }
-
-                var definingRange = _cellRange[candidate];
-                if (definingRange <= 0f || range >= definingRange * WallCorrectionRangeRatio)
-                {
-                    continue;
-                }
-
-                var gate = Math.Min(
-                    WallCorrectionMaxDistance,
-                    Math.Max(WallMergeDistance, definingRange * WallCorrectionRangeScale));
-                var dx = (x - targetX) * GridResolution;
-                var distance = dx * dx + dySquared;
-                if (distance > gate * gate || distance >= bestDistance)
-                {
-                    continue;
-                }
-
-                bestDistance = distance;
-                bestCandidate = candidate;
+                continue;
             }
+
+            var candidate = y * GridWidth + x;
+            if (_confidence[candidate] == 0 ||
+                _lastAddedStamp[candidate] == stamp ||
+                _lastHitStamp[candidate] == stamp)
+            {
+                continue;
+            }
+
+            var definingRange = _cellRange[candidate];
+            if (definingRange <= 0f || range >= definingRange * WallCorrectionRangeRatio)
+            {
+                continue;
+            }
+
+            var gate = Math.Min(
+                WallCorrectionMaxDistance,
+                Math.Max(WallMergeDistance, definingRange * WallCorrectionRangeScale));
+            var distance = offset.DistanceSquared;
+            if (distance > gate * gate || distance >= bestDistance)
+            {
+                continue;
+            }
+
+            bestDistance = distance;
+            bestCandidate = candidate;
         }
 
         if (bestCandidate < 0)
@@ -507,44 +539,35 @@ internal sealed class WallMap
         }
 
         var mergedConfidence = _confidence[bestCandidate];
-        var mergeMinY = Math.Max(0, targetY - WallMergeRadiusCells);
-        var mergeMaxY = Math.Min(GridHeight - 1, targetY + WallMergeRadiusCells);
-        var mergeMinX = Math.Max(0, targetX - WallMergeRadiusCells);
-        var mergeMaxX = Math.Min(GridWidth - 1, targetX + WallMergeRadiusCells);
-        for (var y = mergeMinY; y <= mergeMaxY; y++)
+        foreach (var offset in WallMergeOffsets)
         {
-            var dy = (y - targetY) * GridResolution;
-            var dySquared = dy * dy;
-            var rowStart = y * GridWidth;
-            for (var x = mergeMinX; x <= mergeMaxX; x++)
+            var x = targetX + offset.Dx;
+            var y = targetY + offset.Dy;
+            if ((uint)x >= (uint)GridWidth || (uint)y >= (uint)GridHeight)
             {
-                var candidate = rowStart + x;
-                if (_confidence[candidate] == 0 ||
-                    _lastAddedStamp[candidate] == stamp ||
-                    _lastHitStamp[candidate] == stamp)
-                {
-                    continue;
-                }
-
-                var definingRange = _cellRange[candidate];
-                if (definingRange <= 0f || range >= definingRange * WallCorrectionRangeRatio)
-                {
-                    continue;
-                }
-
-                var dx = (x - targetX) * GridResolution;
-                if (dx * dx + dySquared > WallMergeDistanceSquared + 1e-6)
-                {
-                    continue;
-                }
-
-                if (_confidence[candidate] > mergedConfidence)
-                {
-                    mergedConfidence = _confidence[candidate];
-                }
-
-                _confidence[candidate] = 0;
+                continue;
             }
+
+            var candidate = y * GridWidth + x;
+            if (_confidence[candidate] == 0 ||
+                _lastAddedStamp[candidate] == stamp ||
+                _lastHitStamp[candidate] == stamp)
+            {
+                continue;
+            }
+
+            var definingRange = _cellRange[candidate];
+            if (definingRange <= 0f || range >= definingRange * WallCorrectionRangeRatio)
+            {
+                continue;
+            }
+
+            if (_confidence[candidate] > mergedConfidence)
+            {
+                mergedConfidence = _confidence[candidate];
+            }
+
+            _confidence[candidate] = 0;
         }
 
         if (_confidence[bestCandidate] != 0)
@@ -592,27 +615,28 @@ internal sealed class WallMap
 
     private int FindNearbyOccupiedCell(int x, int y, int stamp)
     {
-        var radius = WallMergeRadiusCells;
         var bestIndex = -1;
         var bestDistance = WallMergeDistanceSquared + 1e-6;
-        for (var ny = Math.Max(0, y - radius); ny <= Math.Min(GridHeight - 1, y + radius); ny++)
+        foreach (var offset in WallMergeOffsets)
         {
-            for (var nx = Math.Max(0, x - radius); nx <= Math.Min(GridWidth - 1, x + radius); nx++)
+            var nx = x + offset.Dx;
+            var ny = y + offset.Dy;
+            if ((uint)nx >= (uint)GridWidth || (uint)ny >= (uint)GridHeight)
             {
-                var candidate = ny * GridWidth + nx;
-                if (_confidence[candidate] == 0 || _lastAddedStamp[candidate] == stamp)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                var dx = (nx - x) * GridResolution;
-                var dy = (ny - y) * GridResolution;
-                var distance = dx * dx + dy * dy;
-                if (distance <= bestDistance)
-                {
-                    bestDistance = distance;
-                    bestIndex = candidate;
-                }
+            var candidate = ny * GridWidth + nx;
+            if (_confidence[candidate] == 0 || _lastAddedStamp[candidate] == stamp)
+            {
+                continue;
+            }
+
+            var distance = offset.DistanceSquared;
+            if (distance <= bestDistance)
+            {
+                bestDistance = distance;
+                bestIndex = candidate;
             }
         }
 
@@ -639,19 +663,21 @@ internal sealed class WallMap
                     _laserCells.Add(index);
                 }
 
-                var clearanceX = endX - x;
-                var clearanceY = endY - y;
-                if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceCellsSquared &&
-                    _confidence[index] > 0 &&
+                if (_confidence[index] > 0 &&
                     _lastHitStamp[index] != stamp &&
                     _lastFreeStamp[index] != stamp)
                 {
-                    _lastFreeStamp[index] = stamp;
-                    var confidence = _confidence[index];
-                    _confidence[index] = (byte)(confidence - 1);
-                    if (confidence == FixedWallConfidence || confidence == 1)
+                    var clearanceX = endX - x;
+                    var clearanceY = endY - y;
+                    if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceCellsSquared)
                     {
-                        _mapListsDirty = true;
+                        _lastFreeStamp[index] = stamp;
+                        var confidence = _confidence[index];
+                        _confidence[index] = (byte)(confidence - 1);
+                        if (confidence == FixedWallConfidence || confidence == 1)
+                        {
+                            _mapListsDirty = true;
+                        }
                     }
                 }
             }
@@ -681,6 +707,9 @@ internal sealed class WallMap
         var removedMinY = int.MaxValue;
         var removedMaxX = -1;
         var removedMaxY = -1;
+        _mapPoints.Clear();
+        _wallPoints.Clear();
+        _temporaryPoints.Clear();
         for (var read = 0; read < _occupiedCells.Count; read++)
         {
             var index = _occupiedCells[read];
@@ -713,6 +742,20 @@ internal sealed class WallMap
             }
 
             _occupiedCells[write++] = index;
+            var cellX = index % GridWidth;
+            var cellY = index / GridWidth;
+            var point = new PointF(
+                (float)(GridOriginX + cellX * GridResolution),
+                (float)(GridOriginY + cellY * GridResolution));
+            _mapPoints.Add(point);
+            if (_confidence[index] >= FixedWallConfidence)
+            {
+                _wallPoints.Add(point);
+            }
+            else
+            {
+                _temporaryPoints.Add(point);
+            }
         }
 
         if (write < _occupiedCells.Count)
@@ -729,28 +772,7 @@ internal sealed class WallMap
         }
 
         RemovedObstacleCells += removed;
-        _mapPoints.Clear();
-        _wallPoints.Clear();
         WallRevision++;
-        _temporaryPoints.Clear();
-        foreach (var index in _occupiedCells)
-        {
-            var x = index % GridWidth;
-            var y = index / GridWidth;
-            var point = new PointF(
-                (float)(GridOriginX + x * GridResolution),
-                (float)(GridOriginY + y * GridResolution));
-            _mapPoints.Add(point);
-            if (_confidence[index] >= FixedWallConfidence)
-            {
-                _wallPoints.Add(point);
-            }
-            else
-            {
-                _temporaryPoints.Add(point);
-            }
-        }
-
         return removed > 0;
     }
 
@@ -758,7 +780,7 @@ internal sealed class WallMap
     {
         if (_occupiedCells.Count == 0)
         {
-            Array.Fill(_mapDistances, MatchDistanceSquared);
+            Array.Fill(_mapDistances, MatchDistanceCellsSquared);
             return;
         }
 
@@ -815,7 +837,7 @@ internal sealed class WallMap
             Array.Copy(scratch.Output, 0, _mapDistancesTransposed, lineStart, GridHeight);
         }
 
-        // The clamp and meter conversion are fused into the transposed copy back to the row-major field.
+        // The clamp is fused into the transposed copy back to the row-major field.
         const int block = 32;
         for (var y0 = 0; y0 < GridHeight; y0 += block)
         {
@@ -828,8 +850,9 @@ internal sealed class WallMap
                     var lineStart = x * GridHeight;
                     for (var y = y0; y < yEnd; y++)
                     {
-                        var distance = _mapDistancesTransposed[lineStart + y] * GridResolution * GridResolution;
-                        _mapDistances[y * GridWidth + x] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
+                        var distance = _mapDistancesTransposed[lineStart + y];
+                        _mapDistances[y * GridWidth + x] =
+                            distance > MatchDistanceCellsSquared ? MatchDistanceCellsSquared : distance;
                     }
                 }
             }
@@ -921,6 +944,8 @@ internal sealed class WallMap
             output[q] = difference * difference + input[r];
         }
     }
+
+    private readonly record struct CellOffset(int Dx, int Dy, double DistanceSquared);
 
     private sealed class DistanceLineScratch
     {

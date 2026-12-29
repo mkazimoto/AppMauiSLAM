@@ -137,7 +137,7 @@ internal sealed class SlamSimulator
     public IReadOnlyList<PointF> TemporaryPoints => _map.TemporaryPoints;
     public int RemovedObstacleCells => _map.RemovedObstacleCells;
     public IReadOnlyList<int> LaserCells => _map.LaserCells;
-    public double[] MapDistances => _map.MapDistances;
+    public int[] MapDistances => _map.MapDistances;
     public IReadOnlyList<PointF> CurrentScan { get; private set; } = Array.Empty<PointF>();
     public int ScanCount { get; private set; }
     public double LastMatchError { get; private set; }
@@ -402,7 +402,7 @@ internal sealed class SlamSimulator
 
     private PointF[] GenerateScan(Pose2D pose)
     {
-        var returns = new PointF[RayCount];
+        Span<PointF> returns = stackalloc PointF[RayCount];
         var count = 0;
         for (var ray = 0; ray < RayCount; ray++)
         {
@@ -419,7 +419,9 @@ internal sealed class SlamSimulator
             }
         }
 
-        return count == returns.Length ? returns : returns.AsSpan(0, count).ToArray();
+        var result = new PointF[count];
+        returns[..count].CopyTo(result);
+        return result;
     }
 
     private double CastRay(double originX, double originY, double directionX, double directionY)
