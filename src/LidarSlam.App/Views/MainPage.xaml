@@ -67,11 +67,11 @@
     <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="0">
         <Grid Grid.Row="0" BackgroundColor="#1F2935" Padding="12,8,12,6">
             <VerticalStackLayout Spacing="0">
-                <Label Text="DEMO SLAM 2D"
+                <Label Text="SLAM 2D - LIDAR"
                        TextColor="#E2EAF2"
                        FontSize="17"
                        FontAttributes="Bold" />
-                <Label Text="LDS-01RR | LIDAR sintético e ESP32 via USB OTG"
+                <Label Text="Mapeamento e Localização Simultâneos"
                        TextColor="#8899A9"
                        FontSize="11" />
             </VerticalStackLayout>
@@ -95,43 +95,62 @@
                         Grid.ColumnSpan="2"
                         Style="{StaticResource PanelStyle}">
                     <VerticalStackLayout Spacing="6">
-                        <Label Text="SIMULAÇÃO" Style="{StaticResource PanelTitleStyle}" />
-                        <ScrollView Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
-                            <HorizontalStackLayout Spacing="6">
-                                <Button Text="{Binding RunButtonText}"
-                                        Command="{Binding ToggleRunCommand}"
-                                        IsEnabled="{Binding RunButtonEnabled}"
-                                        BackgroundColor="{Binding RunButtonColor}"
-                                        Style="{StaticResource ControlButtonStyle}"
-                                        MinimumWidthRequest="92" />
-                                <Button Text="Reiniciar"
-                                        Command="{Binding ResetCommand}"
-                                        IsEnabled="{Binding ResetButtonEnabled}"
-                                        Style="{StaticResource ControlButtonStyle}"
-                                        MinimumWidthRequest="82" />
-                                <Button Text="−"
-                                        Clicked="ZoomOut_Clicked"
-                                        Style="{StaticResource ControlButtonStyle}"
-                                        WidthRequest="40"
-                                        SemanticProperties.Description="Diminuir zoom" />
-                                <Button Text="+"
-                                        Clicked="ZoomIn_Clicked"
-                                        Style="{StaticResource ControlButtonStyle}"
-                                        WidthRequest="40"
-                                        SemanticProperties.Description="Aumentar zoom" />
-                            </HorizontalStackLayout>
-                        </ScrollView>
-                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                            <Label Text="Mapa:" Style="{StaticResource FieldLabelStyle}" />
-                            <Picker Grid.Column="1"
-                                    ItemsSource="{Binding MapOptions}"
-                                    SelectedItem="{Binding SelectedMap}"
-                                    IsEnabled="{Binding MapSelectorEnabled}"
-                                    TextColor="#E2EAF2"
-                                    BackgroundColor="#293545"
-                                    FontSize="12"
-                                    HeightRequest="40" />
+                        <Grid ColumnDefinitions="*,Auto"
+                              BackgroundColor="Transparent"
+                              MinimumHeightRequest="32">
+                            <Grid.GestureRecognizers>
+                                <TapGestureRecognizer Tapped="SimulationHeader_Tapped" />
+                            </Grid.GestureRecognizers>
+                            <Label Text="SIMULAÇÃO"
+                                   Style="{StaticResource PanelTitleStyle}"
+                                   VerticalOptions="Center"
+                                   InputTransparent="True" />
+                            <Label x:Name="SimulationChevron"
+                                   Grid.Column="1"
+                                   Text="▼"
+                                   TextColor="#C5D2DE"
+                                   FontSize="10"
+                                   VerticalOptions="Center"
+                                   InputTransparent="True" />
                         </Grid>
+                        <VerticalStackLayout x:Name="SimulationContent" Spacing="6">
+                            <ScrollView Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
+                                <HorizontalStackLayout Spacing="6">
+                                    <Button Text="{Binding RunButtonText}"
+                                            Command="{Binding ToggleRunCommand}"
+                                            IsEnabled="{Binding RunButtonEnabled}"
+                                            BackgroundColor="{Binding RunButtonColor}"
+                                            Style="{StaticResource ControlButtonStyle}"
+                                            MinimumWidthRequest="92" />
+                                    <Button Text="Reiniciar"
+                                            Command="{Binding ResetCommand}"
+                                            IsEnabled="{Binding ResetButtonEnabled}"
+                                            Style="{StaticResource ControlButtonStyle}"
+                                            MinimumWidthRequest="82" />
+                                    <Button Text="−"
+                                            Clicked="ZoomOut_Clicked"
+                                            Style="{StaticResource ControlButtonStyle}"
+                                            WidthRequest="40"
+                                            SemanticProperties.Description="Diminuir zoom" />
+                                    <Button Text="+"
+                                            Clicked="ZoomIn_Clicked"
+                                            Style="{StaticResource ControlButtonStyle}"
+                                            WidthRequest="40"
+                                            SemanticProperties.Description="Aumentar zoom" />
+                                </HorizontalStackLayout>
+                            </ScrollView>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <Label Text="Mapa:" Style="{StaticResource FieldLabelStyle}" />
+                                <Picker Grid.Column="1"
+                                        ItemsSource="{Binding MapOptions}"
+                                        SelectedItem="{Binding SelectedMap}"
+                                        IsEnabled="{Binding MapSelectorEnabled}"
+                                        TextColor="#E2EAF2"
+                                        BackgroundColor="#293545"
+                                        FontSize="12"
+                                        HeightRequest="40" />
+                            </Grid>
+                        </VerticalStackLayout>
                     </VerticalStackLayout>
                 </Border>
 
@@ -141,74 +160,93 @@
                         Grid.ColumnSpan="2"
                         Style="{StaticResource PanelStyle}">
                     <VerticalStackLayout Spacing="6">
-                        <Label Text="ESP32" Style="{StaticResource PanelTitleStyle}" />
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                            <Label Text="USB:"
-                                   Style="{StaticResource FieldLabelStyle}" />
-                            <Picker x:Name="DevicePicker"
-                                    Grid.Column="1"
-                                    ItemsSource="{Binding Devices}"
-                                    SelectedItem="{Binding SelectedDevice}"
-                                    IsEnabled="{Binding DeviceSelectorEnabled}"
-                                    TextColor="#E2EAF2"
-                                    BackgroundColor="#293545"
-                                    FontSize="12"
-                                    HeightRequest="40" />
-                            <Button Grid.Column="2"
-                                    Text="Atualizar"
-                                    Command="{Binding RefreshDevicesCommand}"
-                                    IsEnabled="{Binding DeviceSelectorEnabled}"
-                                    Style="{StaticResource ControlButtonStyle}"
-                                    Padding="10,0" />
+                        <Grid ColumnDefinitions="*,Auto"
+                              BackgroundColor="Transparent"
+                              MinimumHeightRequest="32">
+                            <Grid.GestureRecognizers>
+                                <TapGestureRecognizer Tapped="EspHeader_Tapped" />
+                            </Grid.GestureRecognizers>
+                            <Label Text="ESP32"
+                                   Style="{StaticResource PanelTitleStyle}"
+                                   VerticalOptions="Center"
+                                   InputTransparent="True" />
+                            <Label x:Name="EspChevron"
+                                   Grid.Column="1"
+                                   Text="▶"
+                                   TextColor="#C5D2DE"
+                                   FontSize="10"
+                                   VerticalOptions="Center"
+                                   InputTransparent="True" />
                         </Grid>
-                        <ScrollView Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
-                            <HorizontalStackLayout Spacing="6">
-                                <Label Text="Baud:"
+                        <VerticalStackLayout x:Name="EspContent" Spacing="6">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                                <Label Text="USB:"
                                        Style="{StaticResource FieldLabelStyle}" />
-                                <Picker ItemsSource="{Binding BaudRates}"
-                                        SelectedItem="{Binding SelectedBaud}"
-                                        IsEnabled="{Binding BaudSelectorEnabled}"
+                                <Picker x:Name="DevicePicker"
+                                        Grid.Column="1"
+                                        ItemsSource="{Binding Devices}"
+                                        SelectedItem="{Binding SelectedDevice}"
+                                        IsEnabled="{Binding DeviceSelectorEnabled}"
                                         TextColor="#E2EAF2"
                                         BackgroundColor="#293545"
                                         FontSize="12"
-                                        WidthRequest="105"
                                         HeightRequest="40" />
-                                <Button Text="{Binding UsbButtonText}"
-                                        Command="{Binding ToggleUsbCommand}"
-                                        IsEnabled="{Binding UsbButtonEnabled}"
-                                        BackgroundColor="{Binding UsbButtonColor}"
-                                        Style="{StaticResource ControlButtonStyle}" />
-                                <Button Text="{Binding NavigationButtonText}"
-                                        Command="{Binding ToggleNavigationCommand}"
-                                        IsEnabled="{Binding NavigationButtonEnabled}"
-                                        BackgroundColor="{Binding NavigationButtonColor}"
-                                        Style="{StaticResource ControlButtonStyle}" />
-                            </HorizontalStackLayout>
-                        </ScrollView>
-                        <ScrollView Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
-                            <HorizontalStackLayout Spacing="6">
-                                <Button Text="Frente"
-                                        Command="{Binding ManualCommand}"
-                                        CommandParameter="Forward"
-                                        IsEnabled="{Binding ManualCommandsEnabled}"
-                                        Style="{StaticResource ControlButtonStyle}" />
-                                <Button Text="Girar para Esquerda"
-                                        Command="{Binding ManualCommand}"
-                                        CommandParameter="TurnLeft"
-                                        IsEnabled="{Binding ManualCommandsEnabled}"
-                                        Style="{StaticResource ControlButtonStyle}" />
-                                <Button Text="Girar para Direita"
-                                        Command="{Binding ManualCommand}"
-                                        CommandParameter="TurnRight"
-                                        IsEnabled="{Binding ManualCommandsEnabled}"
-                                        Style="{StaticResource ControlButtonStyle}" />
-                                <Button Text="Voltar"
-                                        Command="{Binding ManualCommand}"
-                                        CommandParameter="Back"
-                                        IsEnabled="{Binding ManualCommandsEnabled}"
-                                        Style="{StaticResource ControlButtonStyle}" />
-                            </HorizontalStackLayout>
-                        </ScrollView>
+                                <Button Grid.Column="2"
+                                        Text="Atualizar"
+                                        Command="{Binding RefreshDevicesCommand}"
+                                        IsEnabled="{Binding DeviceSelectorEnabled}"
+                                        Style="{StaticResource ControlButtonStyle}"
+                                        Padding="10,0" />
+                            </Grid>
+                            <ScrollView Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
+                                <HorizontalStackLayout Spacing="6">
+                                    <Label Text="Baud:"
+                                           Style="{StaticResource FieldLabelStyle}" />
+                                    <Picker ItemsSource="{Binding BaudRates}"
+                                            SelectedItem="{Binding SelectedBaud}"
+                                            IsEnabled="{Binding BaudSelectorEnabled}"
+                                            TextColor="#E2EAF2"
+                                            BackgroundColor="#293545"
+                                            FontSize="12"
+                                            WidthRequest="105"
+                                            HeightRequest="40" />
+                                    <Button Text="{Binding UsbButtonText}"
+                                            Command="{Binding ToggleUsbCommand}"
+                                            IsEnabled="{Binding UsbButtonEnabled}"
+                                            BackgroundColor="{Binding UsbButtonColor}"
+                                            Style="{StaticResource ControlButtonStyle}" />
+                                    <Button Text="{Binding NavigationButtonText}"
+                                            Command="{Binding ToggleNavigationCommand}"
+                                            IsEnabled="{Binding NavigationButtonEnabled}"
+                                            BackgroundColor="{Binding NavigationButtonColor}"
+                                            Style="{StaticResource ControlButtonStyle}" />
+                                </HorizontalStackLayout>
+                            </ScrollView>
+                            <ScrollView Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
+                                <HorizontalStackLayout Spacing="6">
+                                    <Button Text="Frente"
+                                            Command="{Binding ManualCommand}"
+                                            CommandParameter="Forward"
+                                            IsEnabled="{Binding ManualCommandsEnabled}"
+                                            Style="{StaticResource ControlButtonStyle}" />
+                                    <Button Text="Girar para Esquerda"
+                                            Command="{Binding ManualCommand}"
+                                            CommandParameter="TurnLeft"
+                                            IsEnabled="{Binding ManualCommandsEnabled}"
+                                            Style="{StaticResource ControlButtonStyle}" />
+                                    <Button Text="Girar para Direita"
+                                            Command="{Binding ManualCommand}"
+                                            CommandParameter="TurnRight"
+                                            IsEnabled="{Binding ManualCommandsEnabled}"
+                                            Style="{StaticResource ControlButtonStyle}" />
+                                    <Button Text="Voltar"
+                                            Command="{Binding ManualCommand}"
+                                            CommandParameter="Back"
+                                            IsEnabled="{Binding ManualCommandsEnabled}"
+                                            Style="{StaticResource ControlButtonStyle}" />
+                                </HorizontalStackLayout>
+                            </ScrollView>
+                        </VerticalStackLayout>
                     </VerticalStackLayout>
                 </Border>
             </Grid>

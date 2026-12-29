@@ -8,6 +8,12 @@ namespace LidarSlam.App.Views;
 
 internal sealed class MapCanvasView : SKCanvasView
 {
+    private const float LegendWidth = 212f;
+    private const float LegendHeaderHeight = 26f;
+    private const float LegendRowHeight = 22f;
+    private const int LegendRowCount = 5;
+    private const float LegendTapSlop = 12f;
+
     private static readonly SKColor CanvasBackgroundColor = new(65, 75, 80);
     private static readonly SKColor LaserHistoryColor = new(115, 125, 130);
     private static readonly SKColor WallOutlineColor = new(14, 20, 26);
@@ -90,6 +96,10 @@ internal sealed class MapCanvasView : SKCanvasView
     private SKPoint[] _wallPointsBuffer = [];
     private SKPoint[] _temporaryPointsBuffer = [];
     private readonly Dictionary<long, SKPoint> _touches = [];
+    private SKRect _legendBounds;
+    private SKPoint _legendPressLocation;
+    private long _legendPressId = -1;
+    private bool _legendExpanded;
     private int _drawnLaserCells;
     private float _zoomFactor = 1;
     private SKPoint _panOffset;
@@ -176,9 +186,26 @@ internal sealed class MapCanvasView : SKCanvasView
         switch (e.ActionType)
         {
             case SKTouchAction.Pressed:
+                if (_legendBounds.Contains(e.Location))
+                {
+                    _legendPressId = e.Id;
+                    _legendPressLocation = e.Location;
+                    break;
+                }
+
                 _touches[e.Id] = e.Location;
                 break;
             case SKTouchAction.Moved:
+                if (e.Id == _legendPressId)
+                {
+                    if (SKPoint.Distance(e.Location, _legendPressLocation) > LegendTapSlop * _density)
+                    {
+                        _legendPressId = -1;
+                    }
+
+                    break;
+                }
+
                 if (!_touches.TryGetValue(e.Id, out var previous))
                 {
                     _touches[e.Id] = e.Location;
@@ -218,7 +245,27 @@ internal sealed class MapCanvasView : SKCanvasView
 
                 break;
             case SKTouchAction.Released:
+                if (e.Id == _legendPressId)
+                {
+                    _legendPressId = -1;
+                    if (SKPoint.Distance(e.Location, _legendPressLocation) <= LegendTapSlop * _density)
+                    {
+                        _legendExpanded = !_legendExpanded;
+                        InvalidateSurface();
+                    }
+
+                    break;
+                }
+
+                _touches.Remove(e.Id);
+                break;
             case SKTouchAction.Cancelled:
+                if (e.Id == _legendPressId)
+                {
+                    _legendPressId = -1;
+                    break;
+                }
+
                 _touches.Remove(e.Id);
                 break;
         }
@@ -406,14 +453,48 @@ internal sealed class MapCanvasView : SKCanvasView
         var textFont = _legendFont;
         textFont.Size = 9 * _density;
 
-        var legendWidth = 212 * _density;
-        var legendHeight = 126 * _density;
-        canvas.DrawRoundRect(new SKRect(left, top, left + legendWidth, top + legendHeight), 8 * _density, 8 * _density, backgroundPaint);
-        DrawLegendItem(canvas, _legendWallPaint, textPaint, textFont, left, top, "Paredes fixas", 15);
-        DrawLegendItem(canvas, _legendTemporaryPaint, textPaint, textFont, left, top, "Obstáculos temporários", 37);
-        DrawLegendItem(canvas, _legendHistoryPaint, textPaint, textFont, left, top, "Feixes anteriores", 59);
-        DrawLegendItem(canvas, _legendScanPaint, textPaint, textFont, left, top, "Feixes atuais", 81);
-        DrawLegendItem(canvas, _legendRobotPaint, textPaint, textFont, left, top, "Robô estimado", 103);
+        var legendWidth = LegendWidth * _density;
+        var headerHeight = LegendHeaderHeight * _density;
+        var legendHeight = headerHeight + (_legendExpanded ? LegendRowCount * LegendRowHeight * _density : 0);
+        _legendBounds = new SKRect(left, top, left + legendWidth, top + legendHeight);
+        canvas.DrawRoundRect(_legendBounds, 8 * _density, 8 * _density, backgroundPaint);
+
+        var headerCenterY = top + headerHeight / 2f;
+        canvas.DrawText("Legenda", left + 12 * _density, headerCenterY + 4 * _density, SKTextAlign.Left, textFont, textPaint);
+        DrawLegendChevron(canvas, left + legendWidth - 16 * _density, headerCenterY, textPaint);
+
+        if (!_legendExpanded)
+        {
+            return;
+        }
+
+        var firstRow = LegendHeaderHeight + LegendRowHeight / 2f;
+        DrawLegendItem(canvas, _legendWallPaint, textPaint, textFont, left, top, "Paredes fixas", firstRow);
+        DrawLegendItem(canvas, _legendTemporaryPaint, textPaint, textFont, left, top, "Obstáculos temporários", firstRow + LegendRowHeight);
+        DrawLegendItem(canvas, _legendHistoryPaint, textPaint, textFont, left, top, "Feixes anteriores", firstRow + LegendRowHeight * 2);
+        DrawLegendItem(canvas, _legendScanPaint, textPaint, textFont, left, top, "Feixes atuais", firstRow + LegendRowHeight * 3);
+        DrawLegendItem(canvas, _legendRobotPaint, textPaint, textFont, left, top, "Robô estimado", firstRow + LegendRowHeight * 4);
+    }
+
+    private void DrawLegendChevron(SKCanvas canvas, float x, float y, SKPaint paint)
+    {
+        using var builder = new SKPathBuilder();
+        if (_legendExpanded)
+        {
+            builder.MoveTo(x - 4 * _density, y - 2.5f * _density);
+            builder.LineTo(x + 4 * _density, y - 2.5f * _density);
+            builder.LineTo(x, y + 3 * _density);
+        }
+        else
+        {
+            builder.MoveTo(x - 2.5f * _density, y - 4 * _density);
+            builder.LineTo(x + 3 * _density, y);
+            builder.LineTo(x - 2.5f * _density, y + 4 * _density);
+        }
+
+        builder.Close();
+        using var chevron = builder.Detach();
+        canvas.DrawPath(chevron, paint);
     }
 
     private void DrawLegendItem(

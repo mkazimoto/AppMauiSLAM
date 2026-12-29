@@ -1,4 +1,4 @@
-# LDS-01RR | Mapeamento SLAM 2D (Android)
+# SLAM 2D | Mapeamento e Localização Simultâneos (MAUI - Android)
 
 <img width="720" height="1600" alt="Screenshot_20261226_235752" src="https://github.com/user-attachments/assets/6117fe11-ad57-4c54-a4e0-a20d6d7ad16d" />
 
@@ -66,6 +66,8 @@ dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe
 - **Conectar ESP32 via USB**: solicita permissão de acesso ao USB, interrompe o simulador e adiciona cada varredura recebida ao mapa. O dispositivo e a velocidade usados são salvos. **Desconectar** retorna ao simulador e reinicia o mapa de demonstração.
 - **Navegação autônoma**: com o ESP32 conectado, inicia a exploração por fronteiras e o retorno à origem. A navegação pausa quando a localização é perdida e para se o robô não responder ou não houver rota livre até a origem.
 - **Comandos manuais**: **Frente**, **Girar para Esquerda**, **Girar para Direita** e **Voltar** enviam um passo discreto ao firmware. Ficam desabilitados durante a navegação autônoma.
+- **Grupos de controles**: tocar no cabeçalho **SIMULAÇÃO** ou **ESP32** expande ou recolhe o grupo; expandir um grupo recolhe o outro. A tela abre com o grupo **SIMULAÇÃO** expandido e o grupo **ESP32** recolhido.
+- **Legenda**: inicia recolhida e expande ou recolhe a lista de itens ao ser tocada no canto superior direito do mapa.
 - **Zoom e toque**: os botões `+`/`−` alteram o zoom; arrastar com um dedo desloca o mapa; a pinça com dois dedos faz zoom ancorado no centro dos dedos.
 
 A barra inferior mostra a pose estimada, o número de varreduras, o tamanho do mapa, a qualidade da localização e o estado da entrada USB. A tela permanece ligada enquanto a simulação está em execução ou o ESP32 está conectado.

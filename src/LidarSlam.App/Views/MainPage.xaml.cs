@@ -6,6 +6,8 @@ namespace LidarSlam.App.Views;
 public partial class MainPage : ContentPage
 {
     private readonly MainViewModel _viewModel;
+    private bool _simulationExpanded = true;
+    private bool _espExpanded;
 
     public MainPage(MainViewModel viewModel)
     {
@@ -14,6 +16,7 @@ public partial class MainPage : ContentPage
         BindingContext = viewModel;
         _viewModel.SceneChanged += OnSceneChanged;
         _viewModel.RobotPoseChanged += OnRobotPoseChanged;
+        UpdateGroupState();
     }
 
     protected override async void OnAppearing()
@@ -32,4 +35,34 @@ public partial class MainPage : ContentPage
     private void ZoomIn_Clicked(object? sender, EventArgs e) => MapCanvas.ZoomIn();
 
     private void ZoomOut_Clicked(object? sender, EventArgs e) => MapCanvas.ZoomOut();
+
+    private void SimulationHeader_Tapped(object? sender, TappedEventArgs e)
+    {
+        _simulationExpanded = !_simulationExpanded;
+        if (_simulationExpanded)
+        {
+            _espExpanded = false;
+        }
+
+        UpdateGroupState();
+    }
+
+    private void EspHeader_Tapped(object? sender, TappedEventArgs e)
+    {
+        _espExpanded = !_espExpanded;
+        if (_espExpanded)
+        {
+            _simulationExpanded = false;
+        }
+
+        UpdateGroupState();
+    }
+
+    private void UpdateGroupState()
+    {
+        SimulationContent.IsVisible = _simulationExpanded;
+        SimulationChevron.Text = _simulationExpanded ? "▼" : "▶";
+        EspContent.IsVisible = _espExpanded;
+        EspChevron.Text = _espExpanded ? "▼" : "▶";
+    }
 }
