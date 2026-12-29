@@ -70,6 +70,14 @@ dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe
 - **Legenda**: inicia recolhida e expande ou recolhe a lista de itens ao ser tocada no canto superior direito do mapa.
 - **Zoom e toque**: os botões `+`/`−` alteram o zoom; arrastar com um dedo desloca o mapa; a pinça com dois dedos faz zoom ancorado no centro dos dedos.
 
+Na visualização:
+
+- **Preto**: paredes fixas confirmadas, desenhadas como linhas contínuas suavizadas a partir dos pontos do mapa; paredes ruidosas são ajustadas em segmentos retos para compensar a oscilação das leituras do ESP32, e pontos isolados continuam como pequenos pontos.
+- **Laranja**: obstáculos temporários ainda não confirmados como paredes fixas; são removidos quando o local fica livre.
+- **Cinza-claro**: áreas percorridas pelos feixes das varreduras já registradas.
+- **Branco**: feixes da varredura LIDAR atual.
+- **Verde**: posição estimada do robô, com contorno preto e seta vermelha indicando a orientação.
+
 A barra inferior mostra a pose estimada, o número de varreduras, o tamanho do mapa, a qualidade da localização e o estado da entrada USB. A tela permanece ligada enquanto a simulação está em execução ou o ESP32 está conectado.
 
 ## Protocolo do ESP32 e do LIDAR
@@ -80,7 +88,9 @@ Na mesma conexão, o aplicativo envia comandos de movimento, um por linha termin
 
 O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor. O projeto de firmware de referência está em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
 
-No modo USB, o mapeamento aguarda uma varredura com duas paredes perpendiculares próximas para definir os eixos do mapa e a pose inicial na origem. As regras de alinhamento inicial, localização, preservação do mapa quando a localização é perdida, células temporárias, remoção de obstáculos móveis e salvamento automático são as mesmas do aplicativo original.
+No modo USB, o mapeamento aguarda uma varredura com duas paredes perpendiculares próximas para definir os eixos do mapa e a pose inicial na origem. As regras de alinhamento inicial, localização, preservação do mapa quando a localização é perdida, células temporárias, remoção de obstáculos móveis e salvamento automático são as mesmas do aplicativo original. Como feixes próximos da parede são mais precisos que feixes distantes, uma medição feita mais perto corrige a posição de uma parede definida por feixes distantes, deslocando a célula para a posição mais precisa medida e mantendo a evidência acumulada; medições mais distantes depois disso apenas reforçam a posição corrigida.
+
+O simulador usa as mesmas regras do modo USB, com ruído nas leituras proporcional à distância (retornos próximos são mais precisos) e ruído de odometria. O mapa usa células de 2,5 cm; células recém-observadas aparecem como obstáculos temporários e passam a paredes fixas após observações repetidas, e são removidas quando feixes posteriores mostram que o local ficou livre.
 
 ## Armazenamento
 
@@ -94,10 +104,12 @@ A migração usa armazenamento novo e não importa os arquivos do Windows Forms 
 ## Estrutura
 
 - `src/LidarSlam.Core`: algoritmos de SLAM, localização, alinhamento inicial, navegação autônoma, armazenamento, parser serial, sessão ESP32, abstrações de transporte e controlador da sessão. Não depende de MAUI, Android ou WinForms.
+- `src/LidarSlam.Core/WallMap.cs`: detecção centralizada de paredes, obstáculos temporários e espaço livre, compartilhada pela simulação e pelas varreduras recebidas do ESP32, incluindo a correção de paredes por feixes mais próximos.
+- `src/LidarSlam.Core/WallLineBuilder.cs`: conversão dos pontos de parede em polilinhas contínuas e suavizadas para exibição, ajustando nuvens ruidosas em segmentos retos.
 - `src/LidarSlam.App`: aplicativo MAUI Android, interface, ViewModel, canvas SkiaSharp e implementação USB nativa.
 - `src/LidarSlam.App/Platforms/Android`: enumeração/permissão USB, transporte serial, filtro de dispositivos e tela sempre ligada.
-- `src/LidarSlam.App/Views/MapCanvasView.cs`: renderização do mapa, grid, feixes, robô, legenda e gestos de toque.
-- `tests/LidarSlam.Tests`: testes do parser, sessão serial, armazenamento e controlador.
+- `src/LidarSlam.App/Views/MapCanvasView.cs`: renderização do mapa, grid, paredes suavizadas, feixes, robô, legenda e gestos de toque.
+- `tests/LidarSlam.Tests`: testes do parser, sessão serial, armazenamento, controlador e detecção de paredes/linhas.
 - `verification`: verificações de regressão do SLAM e da navegação autônoma.
 
 ## Dependências

@@ -31,7 +31,13 @@ internal sealed class MapCanvasView : SKCanvasView
     private readonly SKPaint _gridTextPaint = new() { Color = new SKColor(220, 225, 228), IsAntialias = true };
     private readonly SKPaint _legendBackgroundPaint = new() { Color = new SKColor(25, 34, 44, 220), IsAntialias = true };
     private readonly SKPaint _legendTextPaint = new() { Color = new SKColor(218, 226, 234), IsAntialias = true };
-    private readonly SKPaint _legendWallPaint = new() { Color = SKColors.Black, IsAntialias = true };
+    private readonly SKPaint _legendWallPaint = new()
+    {
+        Color = SKColors.Black,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round
+    };
     private readonly SKPaint _legendTemporaryPaint = new() { Color = TemporaryObstacleColor, IsAntialias = true };
     private readonly SKPaint _legendHistoryPaint = new() { Color = LaserHistoryColor, IsAntialias = true };
     private readonly SKPaint _legendScanPaint = new() { Color = SKColors.White, IsAntialias = true };
@@ -65,6 +71,22 @@ internal sealed class MapCanvasView : SKCanvasView
         Style = SKPaintStyle.Stroke,
         StrokeCap = SKStrokeCap.Square
     };
+    private readonly SKPaint _wallLineOutlinePaint = new()
+    {
+        Color = WallOutlineColor,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round,
+        StrokeJoin = SKStrokeJoin.Round
+    };
+    private readonly SKPaint _wallLinePaint = new()
+    {
+        Color = SKColors.Black,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round,
+        StrokeJoin = SKStrokeJoin.Round
+    };
     private readonly SKPaint _robotBodyPaint = new() { Color = RobotColor, IsAntialias = true };
     private readonly SKPaint _robotHaloPaint = new()
     {
@@ -93,8 +115,11 @@ internal sealed class MapCanvasView : SKCanvasView
     private readonly SKFont _gridFont = new(SKTypeface.Default, 8);
     private readonly SKFont _robotLabelFont = new(SKTypeface.Default, 9);
     private readonly SKFont _legendFont = new(SKTypeface.Default, 9);
-    private SKPoint[] _wallPointsBuffer = [];
     private SKPoint[] _temporaryPointsBuffer = [];
+    private IReadOnlyList<PointF[]> _wallLines = Array.Empty<PointF[]>();
+    private SKPoint[][] _wallLineScreen = Array.Empty<SKPoint[]>();
+    private bool _wallLinesDirty = true;
+    private int _wallRevision = -1;
     private readonly Dictionary<long, SKPoint> _touches = [];
     private SKRect _legendBounds;
     private SKPoint _legendPressLocation;
@@ -121,6 +146,12 @@ internal sealed class MapCanvasView : SKCanvasView
         if (resetLaserHistory)
         {
             ResetLaserHistory();
+        }
+
+        if (scene.WallRevision != _wallRevision)
+        {
+            _wallRevision = scene.WallRevision;
+            _wallLinesDirty = true;
         }
 
         _scene = scene;
@@ -170,8 +201,7 @@ internal sealed class MapCanvasView : SKCanvasView
         {
             DrawLaserHistory(canvas, scene, center, scale);
             DrawScan(canvas, scene, center, scale);
-            DrawPoints(
-                canvas, scene.WallPoints, center, scale, _wallOutlinePaint, _wallFillPaint, ref _wallPointsBuffer);
+            DrawWallPoints(canvas, scene, center, scale);
             DrawPoints(
                 canvas, scene.TemporaryPoints, center, scale, _temporaryOutlinePaint, _temporaryFillPaint,
                 ref _temporaryPointsBuffer);
@@ -333,6 +363,61 @@ internal sealed class MapCanvasView : SKCanvasView
         canvas.DrawBitmap(_laserHistory, source, destination, sampling, null);
     }
 
+    private void DrawWallPoints(SKCanvas canvas, MapScene scene, SKPoint center, float scale)
+    {
+        if (_wallLinesDirty)
+        {
+            _wallLines = WallLineBuilder.Build(scene.WallPoints);
+            _wallLineScreen = new SKPoint[_wallLines.Count][];
+            for (var i = 0; i < _wallLines.Count; i++)
+            {
+                _wallLineScreen[i] = new SKPoint[_wallLines[i].Length];
+            }
+
+            _wallLinesDirty = false;
+        }
+
+        if (_wallLines.Count == 0)
+        {
+            return;
+        }
+
+        var cellSize = scale * (float)SlamSimulator.GridResolution;
+        _wallLineOutlinePaint.StrokeWidth = Math.Max(2.6f * _density, cellSize * 2.2f);
+        _wallLinePaint.StrokeWidth = Math.Max(1.6f * _density, cellSize * 1.4f);
+        _wallOutlinePaint.StrokeWidth = cellSize * 1.7f;
+        _wallFillPaint.StrokeWidth = cellSize;
+        for (var i = 0; i < _wallLines.Count; i++)
+        {
+            var line = _wallLines[i];
+            var screenPoints = _wallLineScreen[i];
+            if (line.Length == 1)
+            {
+                var screen = ToScreen(line[0].X, line[0].Y, center, scale);
+                canvas.DrawPoint(screen, _wallOutlinePaint);
+                canvas.DrawPoint(screen, _wallFillPaint);
+                continue;
+            }
+
+            for (var pointIndex = 0; pointIndex < line.Length; pointIndex++)
+            {
+                var point = line[pointIndex];
+                screenPoints[pointIndex] = ToScreen(point.X, point.Y, center, scale);
+            }
+
+            using var pathBuilder = new SKPathBuilder();
+            pathBuilder.MoveTo(screenPoints[0]);
+            for (var pointIndex = 1; pointIndex < screenPoints.Length; pointIndex++)
+            {
+                pathBuilder.LineTo(screenPoints[pointIndex]);
+            }
+
+            using var path = pathBuilder.Detach();
+            canvas.DrawPath(path, _wallLineOutlinePaint);
+            canvas.DrawPath(path, _wallLinePaint);
+        }
+    }
+
     private void DrawPoints(
         SKCanvas canvas,
         IReadOnlyList<PointF> points,
@@ -469,7 +554,7 @@ internal sealed class MapCanvasView : SKCanvasView
         }
 
         var firstRow = LegendHeaderHeight + LegendRowHeight / 2f;
-        DrawLegendItem(canvas, _legendWallPaint, textPaint, textFont, left, top, "Paredes fixas", firstRow);
+        DrawLegendWallItem(canvas, textPaint, textFont, left, top, "Paredes fixas", firstRow);
         DrawLegendItem(canvas, _legendTemporaryPaint, textPaint, textFont, left, top, "Obstáculos temporários", firstRow + LegendRowHeight);
         DrawLegendItem(canvas, _legendHistoryPaint, textPaint, textFont, left, top, "Feixes anteriores", firstRow + LegendRowHeight * 2);
         DrawLegendItem(canvas, _legendScanPaint, textPaint, textFont, left, top, "Feixes atuais", firstRow + LegendRowHeight * 3);
@@ -495,6 +580,24 @@ internal sealed class MapCanvasView : SKCanvasView
         builder.Close();
         using var chevron = builder.Detach();
         canvas.DrawPath(chevron, paint);
+    }
+
+    private void DrawLegendWallItem(
+        SKCanvas canvas,
+        SKPaint textPaint,
+        SKFont textFont,
+        float left,
+        float top,
+        string text,
+        float row)
+    {
+        var y = top + row * _density;
+        _legendWallPaint.StrokeWidth = 3 * _density;
+        canvas.DrawLine(
+            new SKPoint(left + 12 * _density, y),
+            new SKPoint(left + 24 * _density, y),
+            _legendWallPaint);
+        canvas.DrawText(text, left + 28 * _density, top + (row + 4) * _density, SKTextAlign.Left, textFont, textPaint);
     }
 
     private void DrawLegendItem(

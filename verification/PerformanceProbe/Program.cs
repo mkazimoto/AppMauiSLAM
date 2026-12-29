@@ -47,15 +47,13 @@ Measure("SlamSimulator.Step", 60, () =>
     simulator.Step();
 });
 
-var distancesField = typeof(SlamSimulator).GetField("_mapDistances", BindingFlags.Instance | BindingFlags.NonPublic)!;
-var distances = (double[])distancesField.GetValue(simulator)!;
-var rebuildDistanceField = typeof(SlamSimulator).GetMethod("RebuildDistanceField", BindingFlags.Instance | BindingFlags.NonPublic)!;
+var distances = simulator.MapDistances;
 var generateScan = typeof(SlamSimulator).GetMethod("GenerateScan", BindingFlags.Instance | BindingFlags.NonPublic)!;
 var currentScan = simulator.CurrentScan;
 var estimatedPose = simulator.EstimatedPose;
 
 Measure("GenerateScan (180 raios)", 100, () => generateScan.Invoke(simulator, [estimatedPose]));
-Measure("RebuildDistanceField", 20, () => rebuildDistanceField.Invoke(simulator, null));
+Measure("RebuildDistanceField", 20, () => simulator.RebuildDistanceField());
 
 var externalScan = new PointF[currentScan.Count];
 for (var i = 0; i < externalScan.Length; i++)

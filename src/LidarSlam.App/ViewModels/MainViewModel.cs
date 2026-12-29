@@ -668,6 +668,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             : simulator.CurrentScan;
         var scene = new MapScene(
             simulator.WallPoints,
+            simulator.WallRevision,
             simulator.TemporaryPoints,
             simulator.LaserCells,
             currentScan,

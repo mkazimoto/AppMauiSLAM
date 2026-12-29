@@ -172,8 +172,8 @@ foreach (var (move, heading) in new[] { (0.3, 57d), (0.8, 27d), (0.8, 140d) })
     Require(!simulator.IsLocalizationLost && Math.Abs(moved.X) < 0.05 && Math.Abs(moved.Y - move) < 0.05 &&
         AngleError(moved.Theta, (90 - heading) * Math.PI / 180) < Math.PI / 180,
         $"The robot must adapt to a {move} m move at {heading}°, got {moved}.");
-    Require(walls.All(simulator.MapPoints.Contains) && simulator.MapPoints.Count < walls.Length + 30,
-        "A relocated robot must not move, erase or thicken mapped walls.");
+    Require(simulator.MapPoints.All(IsRoomWall) && simulator.MapPoints.Count < walls.Length + 30,
+        "A relocated robot must keep mapped walls in place without thickening them.");
 }
 
 // Most of the view is blocked by an object that does not line up with the walls.
@@ -208,6 +208,30 @@ var detailCells = simulator.CurrentScan.TakeLast(2).Select(point =>
 }).ToArray();
 Require(detailCells[0] != detailCells[1] && detailCells.All(simulator.MapPoints.Contains),
     "Measurements 2.5 cm apart must occupy distinct map cells.");
+
+// A wall first defined by distant beams is refined when closer, more precise beams measure it.
+var correctionSimulator = new SlamSimulator();
+correctionSimulator.BeginExternalMapping();
+var addScanToMap = typeof(SlamSimulator).GetMethod("AddScanToMap", BindingFlags.Instance | BindingFlags.NonPublic)
+    ?? throw new Exception("The map scanner is unavailable.");
+var distantWall = Enumerable.Range(0, 21).Select(i => new PointF(2.03f, -0.5f + i * 0.05f)).ToArray();
+for (var i = 0; i < 3; i++)
+{
+    addScanToMap.Invoke(correctionSimulator, [distantWall, new Pose2D(0, 0, 0)]);
+}
+
+Require(correctionSimulator.WallPoints.Count > 0 &&
+    correctionSimulator.WallPoints.All(point => Math.Abs(point.X - 2.025f) < 0.001f),
+    "Distant beams must define the wall where they measured it.");
+var nearWall = Enumerable.Range(0, 21).Select(i => new PointF(1f, -0.5f + i * 0.05f)).ToArray();
+addScanToMap.Invoke(correctionSimulator, [nearWall, new Pose2D(1, 0, 0)]);
+Require(correctionSimulator.WallPoints.Count > 0 &&
+    correctionSimulator.WallPoints.All(point => Math.Abs(point.X - 2f) < 0.001f),
+    "Closer beams must correct a wall defined by distant beams.");
+addScanToMap.Invoke(correctionSimulator, [distantWall, new Pose2D(0, 0, 0)]);
+Require(correctionSimulator.WallPoints.All(point => Math.Abs(point.X - 2f) < 0.001f),
+    "A distant beam must not move a wall already corrected by closer beams.");
+
 simulator.BeginExternalMapping();
 Require(simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 0 && simulator.MapPoints.Count == 0,
     "Starting a new USB mapping session must reset the alignment.");
@@ -260,8 +284,10 @@ for (var i = 0; i < 100; i++)
         $"The simulator must localize the robot against the static map without rotating it: step {i}, " +
         $"lost={simulator.IsLocalizationLost}, heading error={headingError * 180 / Math.PI:F2}°.");
 }
-Require(preservedWalls.All(simulator.MapPoints.Contains),
-    "The simulator must never remove walls already mapped.");
+Require(preservedWalls.All(point => simulator.MapPoints.Contains(point) ||
+        simulator.MapPoints.Any(current =>
+            Math.Abs(current.X - point.X) <= 0.13 && Math.Abs(current.Y - point.Y) <= 0.13)),
+    "Closer beams may only refine mapped walls within their measurement error.");
 
 // A temporary obstacle is confirmed while present, then removed by free beams after it moves away.
 static PointF MapToSensor(PointF mapPoint, Pose2D pose)
@@ -580,6 +606,59 @@ for (var i = 0; i < 60 && stalledNavigator.IsActive; i++)
 
 Require(stalledCommands.Contains(RobotCommand.Back) && stalledNavigator.Phase == NavigationPhase.Aborted,
     $"A robot that does not answer must trigger VOLTAR and abort, phase {stalledNavigator.Phase}.");
+
+static PointF WallCell(int x, int y) =>
+    new(
+        (float)(SlamSimulator.GridOriginX + x * SlamSimulator.GridResolution),
+        (float)(SlamSimulator.GridOriginY + y * SlamSimulator.GridResolution));
+
+static PointF[] Cells(params (int X, int Y)[] cells) =>
+    cells.Select(cell => WallCell(cell.X, cell.Y)).ToArray();
+
+var straightWall = Cells((0, 10), (2, 10), (4, 10), (7, 10), (10, 10), (13, 10));
+var straightLines = WallLineBuilder.Build(straightWall);
+Require(straightLines.Count == 1 && straightLines[0].Length == 2,
+    $"A straight wall must become one simplified line, got {straightLines.Count} line(s).");
+var straightLine = straightLines[0];
+Require(Math.Abs(Math.Min(straightLine[0].X, straightLine[1].X) - WallCell(0, 10).X) < 1e-4 &&
+    Math.Abs(Math.Max(straightLine[0].X, straightLine[1].X) - WallCell(13, 10).X) < 1e-4 &&
+    Math.Abs(straightLine[0].Y - WallCell(0, 10).Y) < 1e-4 &&
+    Math.Abs(straightLine[1].Y - WallCell(0, 10).Y) < 1e-4,
+    "A straight wall must keep its endpoints and stay collinear.");
+
+var cornerWall = Cells(
+    (0, 10), (2, 10), (4, 10), (6, 10), (8, 10), (10, 10),
+    (10, 12), (10, 14), (10, 16), (10, 18), (10, 20));
+var cornerLines = WallLineBuilder.Build(cornerWall);
+Require(cornerLines.Count == 1 && cornerLines[0].Length == 3,
+    $"An L-shaped wall must become one simplified polyline, got {cornerLines.Count} line(s).");
+var cornerLine = cornerLines[0];
+var wallCorner = WallCell(10, 10);
+Require(cornerLine.Any(point => Math.Abs(point.X - wallCorner.X) < 1e-4 && Math.Abs(point.Y - wallCorner.Y) < 1e-4),
+    "An L-shaped wall must keep its corner.");
+
+var parallelWalls = Cells(
+    (0, 10), (3, 10), (6, 10), (9, 10), (12, 10),
+    (0, 18), (3, 18), (6, 18), (9, 18), (12, 18));
+var parallelLines = WallLineBuilder.Build(parallelWalls);
+Require(parallelLines.Count == 2 &&
+    parallelLines.Count(line => line.All(point => Math.Abs(point.Y - WallCell(0, 10).Y) < 1e-4)) == 1 &&
+    parallelLines.Count(line => line.All(point => Math.Abs(point.Y - WallCell(0, 18).Y) < 1e-4)) == 1,
+    "Each parallel wall must stay on its own side.");
+
+var noisyWall = Enumerable.Range(0, 60)
+    .Select(i => WallCell(10 + i, 20 + i % 3 - 1))
+    .ToArray();
+var noisyLines = WallLineBuilder.Build(noisyWall);
+Require(noisyLines.Count == 1 && noisyLines[0].Length == 2 &&
+    Math.Abs(noisyLines[0][0].X - noisyLines[0][1].X) > 1.4f &&
+    Math.Abs(noisyLines[0][0].Y - WallCell(0, 20).Y) < 0.03f &&
+    Math.Abs(noisyLines[0][1].Y - WallCell(0, 20).Y) < 0.03f,
+    $"A noisy straight wall must become one regular line, got {noisyLines.Count} line(s).");
+
+var isolatedWall = WallLineBuilder.Build(Cells((5, 5)));
+Require(isolatedWall.Count == 1 && isolatedWall[0].Length == 1,
+    "An isolated wall point must be preserved.");
 
 Console.WriteLine("Initial alignment checks passed.");
 

@@ -4,6 +4,7 @@ namespace LidarSlam.Core;
 
 internal sealed record MapScene(
     IReadOnlyList<PointF> WallPoints,
+    int WallRevision,
     IReadOnlyList<PointF> TemporaryPoints,
     IReadOnlyList<int> LaserCells,
     IReadOnlyList<PointF> CurrentScan,
