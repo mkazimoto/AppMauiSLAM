@@ -20,7 +20,7 @@ public partial class App : Application
     {
         var window = new Window(_page)
         {
-            Title = "SLAM 2D - LIDAR MAUI"
+            Title = "SLAM 2D - LIDAR - MAUI Android"
         };
         window.Stopped += (_, _) => _viewModel.OnBackground();
         window.Resumed += (_, _) => _viewModel.OnForeground();
