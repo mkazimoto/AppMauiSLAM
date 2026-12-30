@@ -110,6 +110,67 @@ public sealed class SlamControllerTests : IDisposable
         Assert.True(stateChanges >= 2);
     }
 
+    [Fact]
+    public void CleanupPlanStartsAndCompletesOnCompletedMap()
+    {
+        using var controller = CreateController(new FakeDeviceService(new FakeTransport()));
+        CompleteMap(controller.Simulator, SimulatedMap.TwoRooms);
+        var stateChanges = 0;
+        controller.StateChanged += () => stateChanges++;
+
+        Assert.True(controller.StartCleanup());
+        var simulator = controller.Simulator;
+        Assert.True(simulator.IsCleaning);
+        Assert.False(simulator.IsCleaningComplete);
+        Assert.True(simulator.CleanupPath.Count >= 2);
+        Assert.Equal(1, simulator.CleanupTraversedPoints);
+
+        var completed = false;
+        var steps = 0;
+        while (!completed && steps < 20000)
+        {
+            completed = controller.StepCleanup();
+            steps++;
+        }
+
+        Assert.True(completed);
+        Assert.True(simulator.IsCleaningComplete);
+        Assert.False(simulator.IsCleaning);
+        Assert.Equal(simulator.CleanupPath.Count, simulator.CleanupTraversedPoints);
+        Assert.True(stateChanges >= 2);
+    }
+
+    [Fact]
+    public async Task AsyncCleanupCanBeStartedAndStopped()
+    {
+        using var controller = CreateController(new FakeDeviceService(new FakeTransport()));
+        CompleteMap(controller.Simulator, SimulatedMap.TwoRooms);
+
+        Assert.True(await controller.StartCleanupAsync());
+        var simulator = controller.Simulator;
+        Assert.True(simulator.IsCleaning);
+        Assert.False(await controller.StepCleanupAsync());
+        var traversed = simulator.CleanupTraversedPoints;
+        Assert.True(traversed >= 1);
+        controller.StopCleanup();
+        Assert.False(simulator.IsCleaning);
+        Assert.False(simulator.IsCleaningComplete);
+        Assert.Equal(traversed, simulator.CleanupTraversedPoints);
+    }
+
+    private static void CompleteMap(SlamSimulator simulator, SimulatedMap map)
+    {
+        simulator.LoadMap(map);
+        var steps = 0;
+        while (!simulator.IsComplete && steps < 4000)
+        {
+            simulator.Step();
+            steps++;
+        }
+
+        Assert.True(simulator.IsComplete);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory))

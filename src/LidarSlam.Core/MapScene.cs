@@ -10,4 +10,6 @@ internal sealed record MapScene(
     int LaserCellCount,
     IReadOnlyList<PointF> CurrentScan,
     Pose2D RobotPose,
-    Pose2D ScanPose);
+    Pose2D ScanPose,
+    IReadOnlyList<PointF> CleanupPath,
+    int CleanupTraversedPoints);

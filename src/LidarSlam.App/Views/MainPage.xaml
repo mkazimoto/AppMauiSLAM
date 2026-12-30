@@ -127,6 +127,12 @@
                                             IsEnabled="{Binding ResetButtonEnabled}"
                                             Style="{StaticResource ControlButtonStyle}"
                                             MinimumWidthRequest="82" />
+                                    <Button Text="{Binding CleanupButtonText}"
+                                            Command="{Binding ToggleCleanupCommand}"
+                                            IsEnabled="{Binding CleanupButtonEnabled}"
+                                            BackgroundColor="{Binding CleanupButtonColor}"
+                                            Style="{StaticResource ControlButtonStyle}"
+                                            MinimumWidthRequest="96" />
                                     <Button Text="−"
                                             Clicked="ZoomOut_Clicked"
                                             Style="{StaticResource ControlButtonStyle}"

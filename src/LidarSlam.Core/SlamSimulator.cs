@@ -10,6 +10,8 @@ internal sealed class SlamSimulator
     private const double LidarRangeNoiseBase = 0.001;
     private const double LidarRangeNoiseScale = 0.002;
     private const double TurnAngle = 0.09;
+    private const double CleanupStepDistance = 0.1;
+    private const double CleanupTurnAngle = Math.PI / 12;
     private const double RoutePlanningResolution = 0.05;
     private const double RoutePlanningClearance = 0.34;
     private const double RouteClearance = 0.30;
@@ -128,6 +130,8 @@ internal sealed class SlamSimulator
     private Pose2D _previousOdometryPose;
     private PointF[] _route = [];
     private int _nextWaypoint;
+    private PointF[] _cleanupPath = [];
+    private int _nextCleanupPoint;
 
     public SlamSimulator()
     {
@@ -149,6 +153,14 @@ internal sealed class SlamSimulator
     public SimulatedMap CurrentMap { get; private set; }
     public bool IsAwaitingInitialAlignment { get; private set; }
     public bool IsLocalizationLost { get; private set; }
+    public bool IsCleaning { get; private set; }
+    public bool IsCleaningComplete { get; private set; }
+    public IReadOnlyList<PointF> CleanupPath => _cleanupPath;
+
+    // Leading points of the cleanup path the robot has already reached.
+    public int CleanupTraversedPoints => _cleanupPath.Length == 0
+        ? 0
+        : Math.Min(_nextCleanupPoint + (IsCleaningComplete ? 1 : 0), _cleanupPath.Length);
 
     public void LoadMap(SimulatedMap map)
     {
@@ -220,6 +232,10 @@ internal sealed class SlamSimulator
         IsComplete = true;
         IsAwaitingInitialAlignment = false;
         IsLocalizationLost = false;
+        IsCleaning = false;
+        IsCleaningComplete = false;
+        _cleanupPath = [];
+        _nextCleanupPoint = 0;
     }
 
     public void Reset()
@@ -237,6 +253,10 @@ internal sealed class SlamSimulator
         IsComplete = false;
         IsAwaitingInitialAlignment = false;
         IsLocalizationLost = false;
+        IsCleaning = false;
+        IsCleaningComplete = false;
+        _cleanupPath = [];
+        _nextCleanupPoint = 0;
         CurrentScan = GenerateScan(_truePose);
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
@@ -252,6 +272,10 @@ internal sealed class SlamSimulator
         IsComplete = false;
         IsAwaitingInitialAlignment = true;
         IsLocalizationLost = false;
+        IsCleaning = false;
+        IsCleaningComplete = false;
+        _cleanupPath = [];
+        _nextCleanupPoint = 0;
     }
 
     public void AddExternalScan(IReadOnlyList<PointF> scan)
@@ -340,6 +364,126 @@ internal sealed class SlamSimulator
         EstimatedPose = estimatedPose;
         AddScanToMap(scan, EstimatedPose);
         ScanCount++;
+    }
+
+    public void StartCleanup(IReadOnlyList<PointF> path)
+    {
+        if (!IsComplete)
+        {
+            throw new InvalidOperationException("Conclua ou carregue um mapa antes de iniciar a limpeza.");
+        }
+
+        if (path.Count < 2)
+        {
+            throw new ArgumentException("O percurso de limpeza precisa de pelo menos dois pontos.", nameof(path));
+        }
+
+        _cleanupPath = path.ToArray();
+        _nextCleanupPoint = 1;
+        var start = _cleanupPath[0];
+        _truePose = new Pose2D(start.X, start.Y, EstimatedPose.Theta);
+        _odometryPose = _truePose;
+        _previousOdometryPose = _odometryPose;
+        EstimatedPose = _truePose;
+        IsCleaning = true;
+        IsCleaningComplete = false;
+        IsLocalizationLost = false;
+    }
+
+    public void StepCleanup()
+    {
+        if (!IsCleaning)
+        {
+            throw new InvalidOperationException("Inicie a limpeza antes de continuar.");
+        }
+
+        var oldTruePose = _truePose;
+        var reachedEnd = MoveAlongCleanupPath();
+
+        var trueDeltaX = _truePose.X - oldTruePose.X;
+        var trueDeltaY = _truePose.Y - oldTruePose.Y;
+        _previousOdometryPose = _odometryPose;
+        _odometryPose = new Pose2D(
+            _odometryPose.X + trueDeltaX + NextNoise(0.006),
+            _odometryPose.Y + trueDeltaY + NextNoise(0.006),
+            WrapAngle(_odometryPose.Theta + WrapAngle(_truePose.Theta - oldTruePose.Theta) + NextNoise(0.003)));
+
+        var scan = GenerateScan(_truePose);
+        var prediction = Compose(EstimatedPose, GetOdometryDelta());
+        var located = ScanLocalizer.TryLocate(scan, prediction, _map.MapDistances, out var estimatedPose, out var error);
+        if (!located)
+        {
+            located = ScanLocalizer.TryLocate(scan, EstimatedPose, _map.MapDistances, out estimatedPose, out error);
+        }
+
+        IsLocalizationLost = !located;
+        LastMatchError = error;
+        CurrentScan = scan;
+        if (located)
+        {
+            EstimatedPose = estimatedPose;
+            ScanCount++;
+        }
+
+        if (reachedEnd)
+        {
+            IsCleaning = false;
+            IsCleaningComplete = true;
+        }
+    }
+
+    public void StopCleanup()
+    {
+        IsCleaning = false;
+        IsCleaningComplete = false;
+    }
+
+    private bool MoveAlongCleanupPath()
+    {
+        var target = _cleanupPath[_nextCleanupPoint];
+        var dx = target.X - _truePose.X;
+        var dy = target.Y - _truePose.Y;
+        var distance = Math.Sqrt(dx * dx + dy * dy);
+
+        if (distance <= 1e-6)
+        {
+            if (_nextCleanupPoint >= _cleanupPath.Length - 1)
+            {
+                return true;
+            }
+
+            _nextCleanupPoint++;
+            return false;
+        }
+
+        var heading = Math.Atan2(dy, dx);
+        var headingError = WrapAngle(heading - _truePose.Theta);
+        if (Math.Abs(headingError) > CleanupTurnAngle)
+        {
+            _truePose = _truePose with
+            {
+                Theta = WrapAngle(_truePose.Theta + Math.Sign(headingError) * CleanupTurnAngle)
+            };
+            return false;
+        }
+
+        if (distance <= CleanupStepDistance)
+        {
+            _truePose = new Pose2D(target.X, target.Y, heading);
+            if (_nextCleanupPoint >= _cleanupPath.Length - 1)
+            {
+                return true;
+            }
+
+            _nextCleanupPoint++;
+            return false;
+        }
+
+        _truePose = new Pose2D(
+            _truePose.X + CleanupStepDistance * dx / distance,
+            _truePose.Y + CleanupStepDistance * dy / distance,
+            heading);
+        return false;
     }
 
     private void MoveAlongRoute()

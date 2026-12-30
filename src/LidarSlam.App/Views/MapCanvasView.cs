@@ -12,7 +12,7 @@ internal sealed class MapCanvasView : SKCanvasView
     private const float LegendWidth = 212f;
     private const float LegendHeaderHeight = 26f;
     private const float LegendRowHeight = 22f;
-    private const int LegendRowCount = 5;
+    private const int LegendRowCount = 7;
     private const float LegendTapSlop = 12f;
     private const int WallBuildMinIntervalMilliseconds = 500;
 
@@ -22,6 +22,8 @@ internal sealed class MapCanvasView : SKCanvasView
     private static readonly SKColor TemporaryObstacleColor = new(245, 150, 60);
     private static readonly SKColor TemporaryObstacleOutlineColor = new(80, 45, 10);
     private static readonly SKColor RobotColor = new(98, 220, 140);
+    private static readonly SKColor PlannedPathColor = new(80, 200, 255);
+    private static readonly SKColor TraversedPathColor = SKColors.Red;
 
     private readonly SKBitmap _laserHistory = new(
         SlamSimulator.GridWidth,
@@ -44,6 +46,36 @@ internal sealed class MapCanvasView : SKCanvasView
     private readonly SKPaint _legendHistoryPaint = new() { Color = LaserHistoryColor, IsAntialias = true };
     private readonly SKPaint _legendScanPaint = new() { Color = SKColors.White, IsAntialias = true };
     private readonly SKPaint _legendRobotPaint = new() { Color = RobotColor, IsAntialias = true };
+    private readonly SKPaint _legendPlannedPathPaint = new()
+    {
+        Color = PlannedPathColor,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round
+    };
+    private readonly SKPaint _legendTraversedPathPaint = new()
+    {
+        Color = TraversedPathColor,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round
+    };
+    private readonly SKPaint _plannedPathPaint = new()
+    {
+        Color = PlannedPathColor,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round,
+        StrokeJoin = SKStrokeJoin.Round
+    };
+    private readonly SKPaint _traversedPathPaint = new()
+    {
+        Color = TraversedPathColor,
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeCap = SKStrokeCap.Round,
+        StrokeJoin = SKStrokeJoin.Round
+    };
     private readonly SKPaint _scanPaint = new() { Color = SKColors.White, IsAntialias = true, Style = SKPaintStyle.Stroke };
     private readonly SKPaint _wallOutlinePaint = new()
     {
@@ -299,6 +331,12 @@ internal sealed class MapCanvasView : SKCanvasView
             canvas.DrawBitmap(staticBitmap, bounds, bounds, sampling, null);
         }
 
+        if (_scene is { } scene)
+        {
+            DrawPlannedPath(canvas, scene, center, scale);
+        }
+
+        DrawLegend(canvas, width);
         DrawRobot(canvas, center, scale, baseScale, width, height);
     }
 
@@ -329,8 +367,6 @@ internal sealed class MapCanvasView : SKCanvasView
                 canvas, scene.TemporaryPoints, center, scale, _temporaryOutlinePaint, _temporaryFillPaint,
                 ref _temporaryPointsBuffer);
         }
-
-        DrawLegend(canvas, width);
     }
 
     private void OnTouch(object? sender, SKTouchEventArgs e)
@@ -640,6 +676,48 @@ internal sealed class MapCanvasView : SKCanvasView
         canvas.DrawPath(path, scanPaint);
     }
 
+    private void DrawPlannedPath(SKCanvas canvas, MapScene scene, SKPoint center, float scale)
+    {
+        var path = scene.CleanupPath;
+        if (path.Count < 2)
+        {
+            return;
+        }
+
+        _plannedPathPaint.StrokeWidth = 2.5f * _density;
+        _traversedPathPaint.StrokeWidth = 2.5f * _density;
+        using (var builder = new SKPathBuilder())
+        {
+            builder.MoveTo(ToScreen(path[0].X, path[0].Y, center, scale));
+            for (var index = 1; index < path.Count; index++)
+            {
+                builder.LineTo(ToScreen(path[index].X, path[index].Y, center, scale));
+            }
+
+            using var plannedPath = builder.Detach();
+            canvas.DrawPath(plannedPath, _plannedPathPaint);
+        }
+
+        var traversed = Math.Clamp(scene.CleanupTraversedPoints, 0, path.Count);
+        if (traversed == 0)
+        {
+            return;
+        }
+
+        using (var builder = new SKPathBuilder())
+        {
+            builder.MoveTo(ToScreen(path[0].X, path[0].Y, center, scale));
+            for (var index = 1; index < traversed; index++)
+            {
+                builder.LineTo(ToScreen(path[index].X, path[index].Y, center, scale));
+            }
+
+            builder.LineTo(ToScreen(_robotPose.X, _robotPose.Y, center, scale));
+            using var traversedPath = builder.Detach();
+            canvas.DrawPath(traversedPath, _traversedPathPaint);
+        }
+    }
+
     private void DrawRobot(
         SKCanvas canvas,
         SKPoint center,
@@ -748,6 +826,27 @@ internal sealed class MapCanvasView : SKCanvasView
         DrawLegendItem(canvas, _legendHistoryPaint, textPaint, textFont, left, top, "Feixes anteriores", firstRow + LegendRowHeight * 2);
         DrawLegendItem(canvas, _legendScanPaint, textPaint, textFont, left, top, "Feixes atuais", firstRow + LegendRowHeight * 3);
         DrawLegendItem(canvas, _legendRobotPaint, textPaint, textFont, left, top, "Robô estimado", firstRow + LegendRowHeight * 4);
+        DrawLegendLineItem(canvas, _legendPlannedPathPaint, textPaint, textFont, left, top, "Caminho planejado", firstRow + LegendRowHeight * 5);
+        DrawLegendLineItem(canvas, _legendTraversedPathPaint, textPaint, textFont, left, top, "Caminho percorrido", firstRow + LegendRowHeight * 6);
+    }
+
+    private void DrawLegendLineItem(
+        SKCanvas canvas,
+        SKPaint markerPaint,
+        SKPaint textPaint,
+        SKFont textFont,
+        float left,
+        float top,
+        string text,
+        float row)
+    {
+        var y = top + row * _density;
+        markerPaint.StrokeWidth = 3 * _density;
+        canvas.DrawLine(
+            new SKPoint(left + 12 * _density, y),
+            new SKPoint(left + 24 * _density, y),
+            markerPaint);
+        canvas.DrawText(text, left + 28 * _density, top + (row + 4) * _density, SKTextAlign.Left, textFont, textPaint);
     }
 
     private void DrawLegendChevron(SKCanvas canvas, float x, float y, SKPaint paint)

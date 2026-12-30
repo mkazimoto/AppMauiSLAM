@@ -324,6 +324,165 @@ internal sealed class SlamController : IDisposable
         return result.Completed;
     }
 
+    public bool StartCleanup()
+    {
+        if (IsUsbConnected || !Simulator.IsComplete || Simulator.IsCleaning)
+        {
+            return false;
+        }
+
+        lock (_simulationGate)
+        {
+            if (IsUsbConnected || !Simulator.IsComplete || Simulator.IsCleaning)
+            {
+                return false;
+            }
+
+            var plan = CoveragePathPlanner.Plan(
+                Simulator.WallPoints, Simulator.TemporaryPoints, Simulator.LaserCells, Simulator.EstimatedPose);
+            if (plan.Path.Count < 2)
+            {
+                NotifyCleanupUnavailable();
+                return false;
+            }
+
+            Interlocked.Increment(ref _simulationVersion);
+            Simulator.StartCleanup(plan.Path);
+            InputStatus = "Simulação: limpeza pelo caminho planejado";
+        }
+
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    public async Task<bool> StartCleanupAsync()
+    {
+        if (IsUsbConnected || !Simulator.IsComplete || Simulator.IsCleaning)
+        {
+            return false;
+        }
+
+        var version = Volatile.Read(ref _simulationVersion);
+        IReadOnlyList<PointF> wallPoints;
+        IReadOnlyList<PointF> temporaryPoints;
+        IReadOnlyList<int> laserCells;
+        Pose2D origin;
+        lock (_simulationGate)
+        {
+            if (IsUsbConnected || !Simulator.IsComplete || Simulator.IsCleaning)
+            {
+                return false;
+            }
+
+            version = Volatile.Read(ref _simulationVersion);
+            wallPoints = Simulator.WallPoints.ToArray();
+            temporaryPoints = Simulator.TemporaryPoints.ToArray();
+            laserCells = Simulator.LaserCells.ToArray();
+            origin = Simulator.EstimatedPose;
+        }
+
+        var plan = await Task.Run(() =>
+            CoveragePathPlanner.Plan(wallPoints, temporaryPoints, laserCells, origin)).ConfigureAwait(true);
+        if (Volatile.Read(ref _simulationVersion) != version || IsUsbConnected)
+        {
+            return false;
+        }
+
+        var started = false;
+        lock (_simulationGate)
+        {
+            if (Volatile.Read(ref _simulationVersion) == version &&
+                !IsUsbConnected && Simulator.IsComplete && !Simulator.IsCleaning)
+            {
+                if (plan.Path.Count >= 2)
+                {
+                    Simulator.StartCleanup(plan.Path);
+                    InputStatus = "Simulação: limpeza pelo caminho planejado";
+                    started = true;
+                }
+            }
+        }
+
+        if (started)
+        {
+            StateChanged?.Invoke();
+        }
+        else if (Volatile.Read(ref _simulationVersion) == version && !IsUsbConnected)
+        {
+            NotifyCleanupUnavailable();
+        }
+
+        return started;
+    }
+
+    public void StopCleanup()
+    {
+        var stopped = false;
+        lock (_simulationGate)
+        {
+            if (Simulator.IsCleaning)
+            {
+                Interlocked.Increment(ref _simulationVersion);
+                Simulator.StopCleanup();
+                InputStatus = "Simulação: limpeza interrompida";
+                stopped = true;
+            }
+        }
+
+        if (stopped)
+        {
+            StateChanged?.Invoke();
+        }
+    }
+
+    public bool StepCleanup()
+    {
+        bool completed;
+        lock (_simulationGate)
+        {
+            Simulator.StepCleanup();
+            completed = Simulator.IsCleaningComplete;
+            if (completed)
+            {
+                InputStatus = "Simulação: limpeza concluída";
+            }
+        }
+
+        StateChanged?.Invoke();
+        return completed;
+    }
+
+    public async Task<bool> StepCleanupAsync()
+    {
+        var version = Volatile.Read(ref _simulationVersion);
+        var result = await Task.Run(() =>
+        {
+            lock (_simulationGate)
+            {
+                if (Volatile.Read(ref _simulationVersion) != version || !Simulator.IsCleaning)
+                {
+                    return (Completed: false, Stale: true);
+                }
+
+                Simulator.StepCleanup();
+                if (Simulator.IsCleaningComplete)
+                {
+                    InputStatus = "Simulação: limpeza concluída";
+                }
+
+                return (Completed: Simulator.IsCleaningComplete, Stale: false);
+            }
+        }).ConfigureAwait(true);
+
+        if (result.Stale || Volatile.Read(ref _simulationVersion) != version)
+        {
+            return false;
+        }
+
+        StateChanged?.Invoke();
+        return result.Completed;
+    }
+
     public async Task<IReadOnlyList<LidarDeviceInfo>> GetDevicesAsync(CancellationToken cancellationToken = default) =>
         await _deviceService.GetDevicesAsync(cancellationToken);
 
@@ -692,4 +851,10 @@ internal sealed class SlamController : IDisposable
             title,
             $"{message}\n\n{exception.Message}",
             SlamNotificationKind.Error));
+
+    private void NotifyCleanupUnavailable() =>
+        NotificationRequested?.Invoke(new SlamNotification(
+            "Limpeza",
+            "Não foi possível planejar a limpeza: não há área livre alcançável no mapa.",
+            SlamNotificationKind.Warning));
 }

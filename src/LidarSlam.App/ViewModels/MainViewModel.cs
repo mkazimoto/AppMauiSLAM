@@ -37,6 +37,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _changingMap;
     private int _simulationGeneration;
     private bool _completionPending;
+    private bool _cleanupCompletionPending;
+    private bool _startingCleanup;
     private bool _runPaused;
     private bool _runCompleted;
     private bool? _screenAwakeActive;
@@ -51,12 +53,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _usbButtonEnabled = true;
     private bool _navigationButtonEnabled;
     private bool _manualCommandsEnabled;
+    private bool _cleanupButtonEnabled;
     private string _runButtonText = "Iniciar";
     private string _usbButtonText = "Conectar ESP32 via USB";
     private string _navigationButtonText = "Navegação autônoma";
+    private string _cleanupButtonText = "Limpeza";
     private Color _runButtonColor = StartColor;
     private Color _usbButtonColor = ActionColor;
     private Color _navigationButtonColor = ActionColor;
+    private Color _cleanupButtonColor = ActionColor;
     private string _poseText = string.Empty;
     private string _scanText = string.Empty;
     private string _qualityText = string.Empty;
@@ -95,6 +100,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ResetCommand = new RelayCommand(ResetSimulation);
         ToggleUsbCommand = new AsyncRelayCommand(ToggleUsbAsync);
         ToggleNavigationCommand = new RelayCommand(ToggleNavigation);
+        ToggleCleanupCommand = new AsyncRelayCommand(ToggleCleanupAsync);
         ManualCommand = new RelayCommand<string>(SendManualCommand);
         RefreshDevicesCommand = new AsyncRelayCommand(RefreshDevicesAsync);
 
@@ -121,6 +127,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public IRelayCommand ResetCommand { get; }
     public IAsyncRelayCommand ToggleUsbCommand { get; }
     public IRelayCommand ToggleNavigationCommand { get; }
+    public IAsyncRelayCommand ToggleCleanupCommand { get; }
     public IRelayCommand<string> ManualCommand { get; }
     public IAsyncRelayCommand RefreshDevicesCommand { get; }
 
@@ -176,6 +183,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         get => _manualCommandsEnabled;
         private set => SetProperty(ref _manualCommandsEnabled, value);
+    }
+
+    public bool CleanupButtonEnabled
+    {
+        get => _cleanupButtonEnabled;
+        private set => SetProperty(ref _cleanupButtonEnabled, value);
+    }
+
+    public string CleanupButtonText
+    {
+        get => _cleanupButtonText;
+        private set => SetProperty(ref _cleanupButtonText, value);
+    }
+
+    public Color CleanupButtonColor
+    {
+        get => _cleanupButtonColor;
+        private set => SetProperty(ref _cleanupButtonColor, value);
     }
 
     public string RunButtonText
@@ -317,7 +342,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         if (wasRunning)
         {
-            _runPaused = !_runCompleted;
+            _runPaused = _controller.Simulator.IsCleaning || !_runCompleted;
         }
 
         UpdateRunButton();
@@ -378,7 +403,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _animationClock.Start();
         }
 
-        if (!_completionPending)
+        if (!_completionPending && !_cleanupCompletionPending)
         {
             _timer.Start();
         }
@@ -463,7 +488,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         _stepInProgress = true;
         var generation = _simulationGeneration;
-        _ = RunSimulationStepAsync(generation);
+        if (_controller.Simulator.IsCleaning)
+        {
+            _ = RunCleanupStepAsync(generation);
+        }
+        else
+        {
+            _ = RunSimulationStepAsync(generation);
+        }
     }
 
     private async Task RunSimulationStepAsync(int generation)
@@ -499,6 +531,39 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         UpdateRunButton();
     }
 
+    private async Task RunCleanupStepAsync(int generation)
+    {
+        bool completed;
+        try
+        {
+            completed = await _controller.StepCleanupAsync();
+        }
+        catch (InvalidOperationException)
+        {
+            completed = false;
+        }
+        finally
+        {
+            _stepInProgress = false;
+        }
+
+        if (generation != _simulationGeneration || _controller.IsUsbConnected)
+        {
+            return;
+        }
+
+        _animationStart = _robotPose;
+        _animationTarget = _controller.Simulator.EstimatedPose;
+        _animationClock.Restart();
+        if (completed)
+        {
+            _timer?.Stop();
+            _cleanupCompletionPending = true;
+        }
+
+        UpdateRunButton();
+    }
+
     private void UpdateAnimation()
     {
         if (!_animationClock.IsRunning)
@@ -529,6 +594,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             UpdateControlStates();
             UpdateScreenAwake();
             _ = ShowNotificationAsync("SLAM", "Mapeamento concluído.");
+        }
+        else if (progress >= 1 && _cleanupCompletionPending)
+        {
+            _cleanupCompletionPending = false;
+            _animationTimer?.Stop();
+            _runPaused = false;
+            UpdateRunButton();
+            UpdateControlStates();
+            UpdateScreenAwake();
+            _ = ShowNotificationAsync("Limpeza", "Limpeza concluída: robô de volta ao ponto de origem.");
         }
     }
 
@@ -591,6 +666,57 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         else
         {
             _controller.StartNavigation();
+        }
+    }
+
+    private async Task ToggleCleanupAsync()
+    {
+        if (_controller.IsUsbConnected || _startingCleanup)
+        {
+            return;
+        }
+
+        if (_controller.Simulator.IsCleaning)
+        {
+            _controller.StopCleanup();
+            _timer?.Stop();
+            _animationTimer?.Stop();
+            _animationClock.Reset();
+            _cleanupCompletionPending = false;
+            _runPaused = false;
+            RefreshScene(resetHistory: false, setRobotPose: true);
+            UpdateControlStates();
+            UpdateScreenAwake();
+            return;
+        }
+
+        if (!_controller.Simulator.IsComplete || _completionPending || _cleanupCompletionPending)
+        {
+            return;
+        }
+
+        _startingCleanup = true;
+        UpdateControlStates();
+        try
+        {
+            if (!await _controller.StartCleanupAsync())
+            {
+                return;
+            }
+
+            _runPaused = false;
+            _animationStart = _robotPose;
+            _animationTarget = _controller.Simulator.EstimatedPose;
+            _animationClock.Restart();
+            _timer?.Start();
+            _animationTimer?.Start();
+            UpdateRunButton();
+            UpdateScreenAwake();
+        }
+        finally
+        {
+            _startingCleanup = false;
+            UpdateControlStates();
         }
     }
 
@@ -672,6 +798,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _animationTimer?.Stop();
         _animationClock.Reset();
         _completionPending = false;
+        _cleanupCompletionPending = false;
         _runPaused = false;
         UpdateRunButton();
         UpdateScreenAwake();
@@ -681,6 +808,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _lastUsbConnected = _controller.IsUsbConnected;
         _runCompleted = !_controller.IsUsbConnected && _controller.Simulator.IsComplete;
+        _cleanupCompletionPending = false;
         RefreshScene(resetHistory: true, setRobotPose: true);
         UpdateControlStates();
     }
@@ -737,7 +865,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             laserCells.Count,
             currentScan,
             _robotPose,
-            estimatedPose);
+            estimatedPose,
+            simulator.CleanupPath,
+            simulator.CleanupTraversedPoints);
         SceneChanged?.Invoke(scene, resetHistory);
         UpdateStatus();
     }
@@ -746,6 +876,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         var connected = _controller.IsUsbConnected;
         var navigationActive = _controller.Navigator.IsActive;
+        var cleaning = _controller.Simulator.IsCleaning;
         IsSimulationControlsEnabled = !connected;
         MapSelectorEnabled = !connected && !_isConnecting && !_changingMap;
         DeviceSelectorEnabled = !connected && !_isConnecting;
@@ -754,27 +885,48 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ResetButtonEnabled = !connected && !_isConnecting && !_changingMap;
         NavigationButtonEnabled = connected && !_isConnecting;
         ManualCommandsEnabled = connected && !navigationActive && !_isConnecting;
+        CleanupButtonEnabled = !connected && !_isConnecting && !_changingMap && !_startingCleanup &&
+            (cleaning || (!_completionPending && !_cleanupCompletionPending && _controller.Simulator.IsComplete));
 
         UsbButtonText = connected ? "Desconectar" : "Conectar ESP32 via USB";
         UsbButtonColor = connected ? PausedColor : ActionColor;
         NavigationButtonText = navigationActive ? "Parar navegação" : "Navegação autônoma";
         NavigationButtonColor = navigationActive ? PausedColor : ActionColor;
+        CleanupButtonText = cleaning ? "Parar limpeza" : "Limpeza";
+        CleanupButtonColor = cleaning ? PausedColor : ActionColor;
         UpdateRunButton();
     }
 
     private void UpdateRunButton()
     {
         var connected = _controller.IsUsbConnected;
+        var cleaning = _controller.Simulator.IsCleaning;
         var running = _animationTimer?.IsRunning == true;
-        RunButtonEnabled = !connected && !_runCompleted && !_isConnecting;
-        RunButtonText = _runCompleted
-            ? "Concluído"
-            : running
-            ? "Pausar"
-            : _runPaused
-            ? "Continuar"
-            : "Iniciar";
-        RunButtonColor = running ? PausedColor : StartColor;
+        if (connected)
+        {
+            RunButtonEnabled = false;
+            RunButtonText = "Iniciar";
+            RunButtonColor = StartColor;
+        }
+        else if (cleaning)
+        {
+            RunButtonEnabled = true;
+            RunButtonText = running ? "Pausar" : "Continuar";
+            RunButtonColor = running ? PausedColor : StartColor;
+        }
+        else
+        {
+            RunButtonEnabled = !_runCompleted && !_isConnecting;
+            RunButtonText = _runCompleted
+                ? "Concluído"
+                : running
+                ? "Pausar"
+                : _runPaused
+                ? "Continuar"
+                : "Iniciar";
+            RunButtonColor = running ? PausedColor : StartColor;
+        }
+
         UpdateScreenAwake();
     }
 

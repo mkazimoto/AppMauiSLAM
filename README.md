@@ -45,7 +45,7 @@ Testes unitários do núcleo, parser serial e controlador:
 dotnet test .\tests\LidarSlam.Tests\LidarSlam.Tests.csproj
 ```
 
-Verificações de alinhamento inicial, localização, armazenamento, mapa e navegação autônoma:
+Verificações de alinhamento inicial, localização, armazenamento, mapa, cobertura/limpeza e navegação autônoma:
 
 ```powershell
 dotnet run -c Release --project .\verification\InitialAlignmentChecks.csproj
@@ -60,6 +60,7 @@ dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe
 ## Como usar
 
 - **Iniciar / Pausar / Continuar**: inicia, pausa ou retoma a simulação. Após a conclusão, o botão fica desabilitado como **Concluído**.
+- **Limpeza**: habilitado quando há um mapa concluído ou salvo carregado no simulador e o modo USB está desconectado. Ao tocar, planeja um percurso em faixas paralelas que cobre toda a área livre alcançável do mapa, ignorando os obstáculos temporários, priorizando concluir um cômodo inteiro antes de passar ao próximo cômodo, e retorna ao ponto de origem, e faz o robô percorrê-lo usando a localização contra o mapa salvo, sem alterar o mapa nem o arquivo salvo. Durante a execução, o botão vira **Parar limpeza** e **Iniciar/Pausar/Continuar** pausa e continua a limpeza. O trecho do percurso já percorrido pelo robô é exibido em vermelho e o restante em azul-claro; o percurso permanece visível no mapa até **Reiniciar** ou trocar de mapa.
 - **Reiniciar**: apaga o mapa salvo do ambiente selecionado e reinicia a posição, a rota e o mapa.
 - **Mapa**: escolhe um dos cinco ambientes internos. Ao trocar de ambiente, o mapa concluído salvo é restaurado, se existir; um mapeamento incompleto é descartado.
 - **USB e baud**: lista os dispositivos USB compatíveis encontrados, atualiza a lista automaticamente ao conectar/desconectar o cabo (e manualmente pelo botão **Atualizar**) e permite selecionar `115200`, `230400`, `460800` ou `921600` baud.
@@ -77,6 +78,8 @@ Na visualização:
 - **Cinza-claro**: áreas percorridas pelos feixes das varreduras já registradas.
 - **Branco**: feixes da varredura LIDAR atual.
 - **Verde**: posição estimada do robô, com contorno preto e seta vermelha indicando a orientação.
+- **Vermelho**: seta indicando a orientação do robô e trecho do caminho de limpeza já percorrido.
+- **Azul-claro**: caminho planejado para a limpeza, cobrindo as áreas livres e retornando à origem; o trecho percorrido passa a ser exibido em vermelho.
 
 A barra inferior mostra a pose estimada, o número de varreduras, o tamanho do mapa, a qualidade da localização e o estado da entrada USB. A tela permanece ligada enquanto a simulação está em execução ou o ESP32 está conectado.
 
@@ -106,6 +109,7 @@ A migração usa armazenamento novo e não importa os arquivos do Windows Forms 
 - `src/LidarSlam.Core`: algoritmos de SLAM, localização, alinhamento inicial, navegação autônoma, armazenamento, parser serial, sessão ESP32, abstrações de transporte e controlador da sessão. Não depende de MAUI, Android ou WinForms.
 - `src/LidarSlam.Core/WallMap.cs`: detecção centralizada de paredes, obstáculos temporários e espaço livre, compartilhada pela simulação e pelas varreduras recebidas do ESP32, incluindo a correção de paredes por feixes mais próximos.
 - `src/LidarSlam.Core/WallLineBuilder.cs`: conversão dos pontos de parede em polilinhas contínuas e suavizadas para exibição, ajustando nuvens ruidosas em segmentos retos.
+- `src/LidarSlam.Core/CoveragePathPlanner.cs`: planejamento do percurso de limpeza em faixas paralelas sobre a área livre do mapa salvo, ignorando os obstáculos temporários e concluindo um cômodo inteiro antes de seguir para o próximo.
 - `src/LidarSlam.App`: aplicativo MAUI Android, interface, ViewModel, canvas SkiaSharp e implementação USB nativa.
 - `src/LidarSlam.App/Platforms/Android`: enumeração/permissão USB, transporte serial, filtro de dispositivos e tela sempre ligada.
 - `src/LidarSlam.App/Views/MapCanvasView.cs`: renderização do mapa, grid, paredes suavizadas, feixes, robô, legenda e gestos de toque.
@@ -125,4 +129,5 @@ A migração usa armazenamento novo e não importa os arquivos do Windows Forms 
 - O aplicativo não decodifica diretamente o protocolo do LDS-01RR e não fornece odometria.
 - Ao ir para segundo plano, timers, navegação e aplicação de varreduras são pausados; não há serviço em primeiro plano. O mapa em memória é preservado e o usuário retoma manualmente.
 - A desconexão do cabo USB interrompe a navegação e reinicia o mapa de demonstração.
+- No modo de limpeza, o percurso é planejado sobre o mapa salvo e não detecta obstáculos ausentes do mapa nem controla um aspirador real.
 - O resultado não é adequado para controle de um robô real sem validação de segurança e de hardware.
