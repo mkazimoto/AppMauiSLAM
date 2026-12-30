@@ -5,6 +5,8 @@ namespace LidarSlam.Core;
 internal static class InitialWallAlignment
 {
     private const int AngleSteps = 360;
+    private const int CoarseStepSize = 4;
+    private const double AngleStepRadians = Math.PI / (2 * AngleSteps);
     private const int MaximumSamples = 1200;
     private const int MinimumPoints = 7;
     private const double DistanceBin = 0.08;
@@ -41,91 +43,11 @@ internal static class InitialWallAlignment
         scratch.Prepare(sampled, sampleCount);
         var bestScore = 0;
         var bestError = double.PositiveInfinity;
-        for (var step = 0; step < AngleSteps; step++)
+        var bestStep = -1;
+        for (var step = 0; step < AngleSteps; step += CoarseStepSize)
         {
-            var angle = step * Math.PI / (2 * AngleSteps);
-            var c = Math.Cos(angle);
-            var s = Math.Sin(angle);
-            scratch.BeginAngle();
-            for (var i = 0; i < sampleCount; i++)
-            {
-                var point = sampled[i];
-                scratch.AddSample(i, c * point.X + s * point.Y, -s * point.X + c * point.Y);
-            }
-
-            var horizontalWallCount = 0;
-            var horizontalTouched = scratch.HorizontalTouched;
-            var horizontalCount = scratch.HorizontalTouchedCount;
-            var horizontalWalls = scratch.HorizontalWalls;
-            for (var hi = 0; hi < horizontalCount; hi++)
-            {
-                var index = horizontalTouched[hi];
-                if (scratch.Horizontal[index].IsWall)
-                {
-                    horizontalWalls[horizontalWallCount++] = index;
-                }
-            }
-
-            var verticalWallCount = 0;
-            var verticalTouched = scratch.VerticalTouched;
-            var verticalCount = scratch.VerticalTouchedCount;
-            var verticalWalls = scratch.VerticalWalls;
-            for (var vi = 0; vi < verticalCount; vi++)
-            {
-                var index = verticalTouched[vi];
-                if (scratch.Vertical[index].IsWall)
-                {
-                    verticalWalls[verticalWallCount++] = index;
-                }
-            }
-
-            if (horizontalWallCount > 0 || verticalWallCount > 0)
-            {
-                SortWallsByCount(horizontalWalls, horizontalWallCount, scratch.Horizontal);
-                SortWallsByCount(verticalWalls, verticalWallCount, scratch.Vertical);
-            }
-
-            var maxVerticalCount = verticalWallCount > 0 ? scratch.Vertical[verticalWalls[0]].Count : 0;
-            for (var hi = 0; hi < horizontalWallCount; hi++)
-            {
-                var horizontalIndex = horizontalWalls[hi];
-                var h = scratch.Horizontal[horizontalIndex];
-                if (h.Count + maxVerticalCount < bestScore)
-                {
-                    break;
-                }
-
-                for (var vi = 0; vi < verticalWallCount; vi++)
-                {
-                    var verticalIndex = verticalWalls[vi];
-                    var v = scratch.Vertical[verticalIndex];
-                    var score = h.Count + v.Count;
-                    if (score < bestScore)
-                    {
-                        break;
-                    }
-
-                    var error = h.SquaredError + v.SquaredError;
-                    if (score == bestScore && error >= bestError)
-                    {
-                        continue;
-                    }
-
-                    var cornerX = (verticalIndex - scratch.Offset) * DistanceBin;
-                    var cornerY = (horizontalIndex - scratch.Offset) * DistanceBin;
-                    if (cornerX < h.Min - CornerTolerance || cornerX > h.Max + CornerTolerance ||
-                        cornerY < v.Min - CornerTolerance || cornerY > v.Max + CornerTolerance ||
-                        !scratch.HasContinuousWall(horizontalIndex, cornerX, horizontal: true) ||
-                        !scratch.HasContinuousWall(verticalIndex, cornerY, horizontal: false))
-                    {
-                        continue;
-                    }
-
-                    bestScore = score;
-                    bestError = error;
-                    rotation = angle > Math.PI / 4 ? Math.PI / 2 - angle : -angle;
-                }
-            }
+            EvaluateStep(
+                scratch, sampled, sampleCount, step, ref bestScore, ref bestError, ref bestStep, ref rotation);
         }
 
         if (bestScore == 0)
@@ -133,28 +55,155 @@ internal static class InitialWallAlignment
             return false;
         }
 
+        // The coarse grid can only miss the exact bin alignment, so the neighbourhood is scored at full resolution.
+        var coarseBest = bestStep;
+        for (var offset = -CoarseStepSize + 1; offset < CoarseStepSize; offset++)
+        {
+            if (offset == 0)
+            {
+                continue;
+            }
+
+            var step = (coarseBest + offset + AngleSteps) % AngleSteps;
+            EvaluateStep(
+                scratch, sampled, sampleCount, step, ref bestScore, ref bestError, ref bestStep, ref rotation);
+        }
+
         rotation = Refine(scratch, sampled, rotation);
         return true;
+    }
+
+    private static void EvaluateStep(
+        SearchScratch scratch,
+        PointF[] sampled,
+        int sampleCount,
+        int step,
+        ref int bestScore,
+        ref double bestError,
+        ref int bestStep,
+        ref double rotation)
+    {
+        var angle = step * AngleStepRadians;
+        var c = Math.Cos(angle);
+        var s = Math.Sin(angle);
+        scratch.BeginAngle();
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var point = sampled[i];
+            scratch.AddSample(i, c * point.X + s * point.Y, -s * point.X + c * point.Y);
+        }
+
+        var horizontalWallCount = 0;
+        var horizontalTouched = scratch.HorizontalTouched;
+        var horizontalCount = scratch.HorizontalTouchedCount;
+        var horizontalWalls = scratch.HorizontalWalls;
+        for (var hi = 0; hi < horizontalCount; hi++)
+        {
+            var index = horizontalTouched[hi];
+            if (scratch.Horizontal[index].IsWall)
+            {
+                horizontalWalls[horizontalWallCount++] = index;
+            }
+        }
+
+        var verticalWallCount = 0;
+        var verticalTouched = scratch.VerticalTouched;
+        var verticalCount = scratch.VerticalTouchedCount;
+        var verticalWalls = scratch.VerticalWalls;
+        for (var vi = 0; vi < verticalCount; vi++)
+        {
+            var index = verticalTouched[vi];
+            if (scratch.Vertical[index].IsWall)
+            {
+                verticalWalls[verticalWallCount++] = index;
+            }
+        }
+
+        if (horizontalWallCount > 0 || verticalWallCount > 0)
+        {
+            SortWallsByCount(horizontalWalls, horizontalWallCount, scratch.Horizontal);
+            SortWallsByCount(verticalWalls, verticalWallCount, scratch.Vertical);
+        }
+
+        var maxVerticalCount = verticalWallCount > 0 ? scratch.Vertical[verticalWalls[0]].Count : 0;
+        for (var hi = 0; hi < horizontalWallCount; hi++)
+        {
+            var horizontalIndex = horizontalWalls[hi];
+            var h = scratch.Horizontal[horizontalIndex];
+            if (h.Count + maxVerticalCount < bestScore)
+            {
+                break;
+            }
+
+            for (var vi = 0; vi < verticalWallCount; vi++)
+            {
+                var verticalIndex = verticalWalls[vi];
+                var v = scratch.Vertical[verticalIndex];
+                var score = h.Count + v.Count;
+                if (score < bestScore)
+                {
+                    break;
+                }
+
+                var error = h.SquaredError + v.SquaredError;
+                if (score == bestScore && error >= bestError)
+                {
+                    continue;
+                }
+
+                var cornerX = (verticalIndex - scratch.Offset) * DistanceBin;
+                var cornerY = (horizontalIndex - scratch.Offset) * DistanceBin;
+                if (cornerX < h.Min - CornerTolerance || cornerX > h.Max + CornerTolerance ||
+                    cornerY < v.Min - CornerTolerance || cornerY > v.Max + CornerTolerance ||
+                    !scratch.HasContinuousWall(horizontalIndex, cornerX, horizontal: true) ||
+                    !scratch.HasContinuousWall(verticalIndex, cornerY, horizontal: false))
+                {
+                    continue;
+                }
+
+                bestScore = score;
+                bestError = error;
+                bestStep = step;
+                rotation = angle > Math.PI / 4 ? Math.PI / 2 - angle : -angle;
+            }
+        }
     }
 
     // The wide bins that find a corner also accept tilted walls, so this pins down their actual direction:
     // the angle that concentrates the points into the fewest rows and columns.
     private static double Refine(SearchScratch scratch, PointF[] sampled, double rotation)
     {
-        var bestAngle = rotation;
+        const int coarseStep = 4;
+        var bestStep = 0;
         var bestScore = double.NegativeInfinity;
-        for (var step = -RefineSteps; step <= RefineSteps; step++)
+        for (var step = -RefineSteps; step <= RefineSteps; step += coarseStep)
         {
-            var angle = rotation + step * RefineStep;
-            var score = scratch.Sharpness(sampled, angle);
+            var score = scratch.Sharpness(sampled, rotation + step * RefineStep);
             if (score > bestScore)
             {
                 bestScore = score;
-                bestAngle = angle;
+                bestStep = step;
             }
         }
 
-        return bestAngle;
+        var fineStart = Math.Max(-RefineSteps, bestStep - coarseStep + 1);
+        var fineEnd = Math.Min(RefineSteps, bestStep + coarseStep - 1);
+        for (var step = fineStart; step <= fineEnd; step++)
+        {
+            if (step == bestStep)
+            {
+                continue;
+            }
+
+            var score = scratch.Sharpness(sampled, rotation + step * RefineStep);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestStep = step;
+            }
+        }
+
+        return rotation + bestStep * RefineStep;
     }
 
     private static void SortWallsByCount(int[] walls, int count, Line[] lines)

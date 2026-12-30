@@ -165,6 +165,8 @@ var map = new SavedMap
 };
 Measure("MapStorage.Save (60k células laser)", 5, () => storage.Save(map));
 Measure("MapStorage.Load (60k células laser)", 5, () => storage.Load(SimulatedMap.TwoRooms));
+var restoreSimulator = new SlamSimulator();
+Measure("SlamSimulator.RestoreMap (mapa salvo)", 5, () => restoreSimulator.RestoreMap(map));
 Directory.Delete(mapDirectory, recursive: true);
 
 static string BuildPayload()

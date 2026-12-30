@@ -7,6 +7,7 @@ internal sealed record MapScene(
     int WallRevision,
     IReadOnlyList<PointF> TemporaryPoints,
     IReadOnlyList<int> LaserCells,
+    int LaserCellCount,
     IReadOnlyList<PointF> CurrentScan,
     Pose2D RobotPose,
     Pose2D ScanPose);

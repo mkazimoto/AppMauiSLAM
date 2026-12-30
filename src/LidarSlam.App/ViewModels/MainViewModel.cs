@@ -18,6 +18,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private static readonly Color ActionColor = Color.FromArgb("#345577");
     private static readonly Color PausedColor = Color.FromArgb("#A56F35");
     private const int SimulationIntervalMilliseconds = 120;
+    private const int PoseTextIntervalMilliseconds = 100;
 
     private readonly SlamController _controller;
     private readonly IDialogService _dialogs;
@@ -38,6 +39,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _completionPending;
     private bool _runPaused;
     private bool _runCompleted;
+    private bool? _screenAwakeActive;
+    private long _lastPoseTextTimestamp;
     private bool _lastUsbConnected;
     private bool _isSimulationControlsEnabled = true;
     private bool _runButtonEnabled = true;
@@ -511,7 +514,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _animationClock.Stop();
         }
 
-        UpdatePoseText();
+        var now = Environment.TickCount64;
+        if (progress >= 1 || now - _lastPoseTextTimestamp >= PoseTextIntervalMilliseconds)
+        {
+            _lastPoseTextTimestamp = now;
+            UpdatePoseText();
+        }
         if (progress >= 1 && _completionPending)
         {
             _completionPending = false;
@@ -713,11 +721,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IReadOnlyList<System.Drawing.PointF> currentScan = simulator.IsLocalizationLost
             ? Array.Empty<System.Drawing.PointF>()
             : simulator.CurrentScan;
+        var temporaryPoints = simulator.TemporaryPoints;
+        var temporarySnapshot = new System.Drawing.PointF[temporaryPoints.Count];
+        for (var i = 0; i < temporarySnapshot.Length; i++)
+        {
+            temporarySnapshot[i] = temporaryPoints[i];
+        }
+
+        var laserCells = simulator.LaserCells;
         var scene = new MapScene(
             simulator.WallPoints,
             simulator.WallRevision,
-            simulator.TemporaryPoints,
-            simulator.LaserCells,
+            temporarySnapshot,
+            laserCells,
+            laserCells.Count,
             currentScan,
             _robotPose,
             estimatedPose);
@@ -793,6 +810,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         var active = _isForeground &&
                      (_controller.IsUsbConnected || _animationTimer?.IsRunning == true);
+        if (_screenAwakeActive == active)
+        {
+            return;
+        }
+
+        _screenAwakeActive = active;
         _screenAwake.SetAwake(active);
     }
 

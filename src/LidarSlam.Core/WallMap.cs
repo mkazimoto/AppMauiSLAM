@@ -226,9 +226,9 @@ internal sealed class WallMap
             var y = (int)Math.Round((worldY - GridOriginY) / GridResolution);
             _endpointX[i] = x;
             _endpointY[i] = y;
-            _endpointRange[i] = (float)Math.Sqrt(point.X * point.X + point.Y * point.Y);
             if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
             {
+                _endpointRange[i] = (float)Math.Sqrt(point.X * point.X + point.Y * point.Y);
                 _lastHitStamp[y * GridWidth + x] = stamp;
             }
         }
@@ -652,31 +652,37 @@ internal sealed class WallMap
         var rowStep = stepY * GridWidth;
         var error = dx + dy;
         var index = y * GridWidth + x;
+        var seenLaserCells = _seenLaserCells;
+        var confidence = _confidence;
+        var lastHitStamp = _lastHitStamp;
+        var lastFreeStamp = _lastFreeStamp;
+        var laserCells = _laserCells;
+        var dirty = false;
 
         while (x != endX || y != endY)
         {
             if ((uint)x < (uint)GridWidth && (uint)y < (uint)GridHeight)
             {
-                if (!_seenLaserCells[index])
+                if (!seenLaserCells[index])
                 {
-                    _seenLaserCells[index] = true;
-                    _laserCells.Add(index);
+                    seenLaserCells[index] = true;
+                    laserCells.Add(index);
                 }
 
-                if (_confidence[index] > 0 &&
-                    _lastHitStamp[index] != stamp &&
-                    _lastFreeStamp[index] != stamp)
+                if (confidence[index] > 0 &&
+                    lastHitStamp[index] != stamp &&
+                    lastFreeStamp[index] != stamp)
                 {
                     var clearanceX = endX - x;
                     var clearanceY = endY - y;
                     if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceCellsSquared)
                     {
-                        _lastFreeStamp[index] = stamp;
-                        var confidence = _confidence[index];
-                        _confidence[index] = (byte)(confidence - 1);
-                        if (confidence == FixedWallConfidence || confidence == 1)
+                        lastFreeStamp[index] = stamp;
+                        var current = confidence[index];
+                        confidence[index] = (byte)(current - 1);
+                        if (current == FixedWallConfidence || current == 1)
                         {
-                            _mapListsDirty = true;
+                            dirty = true;
                         }
                     }
                 }
@@ -696,6 +702,11 @@ internal sealed class WallMap
                 y += stepY;
                 index += rowStep;
             }
+        }
+
+        if (dirty)
+        {
+            _mapListsDirty = true;
         }
     }
 

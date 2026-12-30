@@ -55,7 +55,8 @@ internal sealed class MapStorage
         var path = GetPath(map);
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
             if (stream.Length > MaxFileSize)
             {
                 throw new InvalidDataException("O arquivo do mapa é muito grande.");

@@ -14,6 +14,7 @@ internal sealed class MapCanvasView : SKCanvasView
     private const float LegendRowHeight = 22f;
     private const int LegendRowCount = 5;
     private const float LegendTapSlop = 12f;
+    private const int WallBuildMinIntervalMilliseconds = 500;
 
     private static readonly SKColor CanvasBackgroundColor = new(65, 75, 80);
     private static readonly SKColor LaserHistoryColor = new(115, 125, 130);
@@ -118,10 +119,18 @@ internal sealed class MapCanvasView : SKCanvasView
     private readonly SKFont _legendFont = new(SKTypeface.Default, 9);
     private SKPoint[] _temporaryPointsBuffer = [];
     private IReadOnlyList<PointF[]> _wallLines = Array.Empty<PointF[]>();
-    private SKPoint[][] _wallLineScreen = Array.Empty<SKPoint[]>();
     private PointF[]? _pendingWallPoints;
+    private int _pendingWallRevision;
     private int _requestedWallRevision = -1;
     private bool _wallBuildInProgress;
+    private bool _wallBuildScheduled;
+    private long _lastWallBuildStartTimestamp;
+    private SKPath?[] _wallPaths = [];
+    private SKPoint _wallPathCenter;
+    private float _wallPathScale;
+    private int _wallPathRevision = -1;
+    private SKPath? _arrowPath;
+    private float _arrowPathScale;
     private SKBitmap? _staticBitmap;
     private bool _staticDirty = true;
     private int _wallRevision = -1;
@@ -164,26 +173,57 @@ internal sealed class MapCanvasView : SKCanvasView
             }
 
             _pendingWallPoints = snapshot;
+            _pendingWallRevision = _requestedWallRevision;
         }
 
         _scene = scene;
         _robotPose = scene.RobotPose;
         _scanPose = scene.ScanPose;
         _staticDirty = true;
-        StartWallBuildIfNeeded();
+        EnsureWallBuild();
         InvalidateSurface();
     }
 
-    private void StartWallBuildIfNeeded()
+    private void EnsureWallBuild()
+    {
+        if (_wallBuildInProgress || _wallBuildScheduled || _pendingWallPoints is null)
+        {
+            return;
+        }
+
+        var elapsed = Environment.TickCount64 - _lastWallBuildStartTimestamp;
+        var delay = WallBuildMinIntervalMilliseconds - elapsed;
+        if (delay <= 0)
+        {
+            StartWallBuild();
+            return;
+        }
+
+        _wallBuildScheduled = true;
+        _ = DelayWallBuildAsync((int)delay);
+    }
+
+    private async Task DelayWallBuildAsync(int delayMilliseconds)
+    {
+        await Task.Delay(delayMilliseconds).ConfigureAwait(false);
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            _wallBuildScheduled = false;
+            EnsureWallBuild();
+        });
+    }
+
+    private void StartWallBuild()
     {
         if (_wallBuildInProgress || _pendingWallPoints is not { } points)
         {
             return;
         }
 
-        var revision = _requestedWallRevision;
+        var revision = _pendingWallRevision;
         _pendingWallPoints = null;
         _wallBuildInProgress = true;
+        _lastWallBuildStartTimestamp = Environment.TickCount64;
         _ = Task.Run(() =>
         {
             var lines = WallLineBuilder.Build(points);
@@ -207,20 +247,11 @@ internal sealed class MapCanvasView : SKCanvasView
         {
             _wallRevision = revision;
             _wallLines = lines;
-            _wallLineScreen = new SKPoint[lines.Count][];
-            for (var i = 0; i < lines.Count; i++)
-            {
-                _wallLineScreen[i] = new SKPoint[lines[i].Length];
-            }
-
             _staticDirty = true;
             InvalidateSurface();
         }
 
-        if (_pendingWallPoints is not null && _requestedWallRevision != _wallRevision)
-        {
-            StartWallBuildIfNeeded();
-        }
+        EnsureWallBuild();
     }
 
     public void SetRobotPose(Pose2D pose)
@@ -432,18 +463,27 @@ internal sealed class MapCanvasView : SKCanvasView
 
     private void DrawLaserHistory(SKCanvas canvas, MapScene scene, SKPoint center, float scale)
     {
-        var pixelsChanged = false;
-        while (_drawnLaserCells < scene.LaserCells.Count)
+        var laserCellCount = Math.Min(scene.LaserCellCount, scene.LaserCells.Count);
+        if (_drawnLaserCells < laserCellCount)
         {
-            var index = scene.LaserCells[_drawnLaserCells++];
-            var x = index % SlamSimulator.GridWidth;
-            var y = index / SlamSimulator.GridWidth;
-            _laserHistory.SetPixel(x, SlamSimulator.GridHeight - 1 - y, LaserHistoryColor);
-            pixelsChanged = true;
-        }
+            var pixels = _laserHistory.GetPixelSpan();
+            var rowBytes = _laserHistory.RowBytes;
+            var red = LaserHistoryColor.Red;
+            var green = LaserHistoryColor.Green;
+            var blue = LaserHistoryColor.Blue;
+            var alpha = LaserHistoryColor.Alpha;
+            while (_drawnLaserCells < laserCellCount)
+            {
+                var index = scene.LaserCells[_drawnLaserCells++];
+                var x = index % SlamSimulator.GridWidth;
+                var y = index / SlamSimulator.GridWidth;
+                var offset = (SlamSimulator.GridHeight - 1 - y) * rowBytes + x * 4;
+                pixels[offset] = red;
+                pixels[offset + 1] = green;
+                pixels[offset + 2] = blue;
+                pixels[offset + 3] = alpha;
+            }
 
-        if (pixelsChanged)
-        {
             _laserHistory.NotifyPixelsChanged();
         }
 
@@ -461,6 +501,11 @@ internal sealed class MapCanvasView : SKCanvasView
     {
         if (_wallLines.Count == 0)
         {
+            if (_wallPaths.Length != 0)
+            {
+                DisposeWallPaths();
+            }
+
             return;
         }
 
@@ -469,10 +514,17 @@ internal sealed class MapCanvasView : SKCanvasView
         _wallLinePaint.StrokeWidth = Math.Max(1.6f * _density, cellSize * 1.4f);
         _wallOutlinePaint.StrokeWidth = cellSize * 1.7f;
         _wallFillPaint.StrokeWidth = cellSize;
+        if (_wallPathRevision != _wallRevision ||
+            _wallPathCenter != center ||
+            _wallPathScale != scale ||
+            _wallPaths.Length != _wallLines.Count)
+        {
+            RebuildWallPaths(center, scale);
+        }
+
         for (var i = 0; i < _wallLines.Count; i++)
         {
             var line = _wallLines[i];
-            var screenPoints = _wallLineScreen[i];
             if (line.Length == 1)
             {
                 var screen = ToScreen(line[0].X, line[0].Y, center, scale);
@@ -481,23 +533,52 @@ internal sealed class MapCanvasView : SKCanvasView
                 continue;
             }
 
-            for (var pointIndex = 0; pointIndex < line.Length; pointIndex++)
+            if (_wallPaths[i] is { } path)
             {
-                var point = line[pointIndex];
-                screenPoints[pointIndex] = ToScreen(point.X, point.Y, center, scale);
+                canvas.DrawPath(path, _wallLineOutlinePaint);
+                canvas.DrawPath(path, _wallLinePaint);
+            }
+        }
+    }
+
+    private void RebuildWallPaths(SKPoint center, float scale)
+    {
+        DisposeWallPaths();
+        var paths = new SKPath?[_wallLines.Count];
+        for (var i = 0; i < _wallLines.Count; i++)
+        {
+            var line = _wallLines[i];
+            if (line.Length <= 1)
+            {
+                continue;
             }
 
             using var pathBuilder = new SKPathBuilder();
-            pathBuilder.MoveTo(screenPoints[0]);
-            for (var pointIndex = 1; pointIndex < screenPoints.Length; pointIndex++)
+            pathBuilder.MoveTo(ToScreen(line[0].X, line[0].Y, center, scale));
+            for (var pointIndex = 1; pointIndex < line.Length; pointIndex++)
             {
-                pathBuilder.LineTo(screenPoints[pointIndex]);
+                var point = line[pointIndex];
+                pathBuilder.LineTo(ToScreen(point.X, point.Y, center, scale));
             }
 
-            using var path = pathBuilder.Detach();
-            canvas.DrawPath(path, _wallLineOutlinePaint);
-            canvas.DrawPath(path, _wallLinePaint);
+            paths[i] = pathBuilder.Detach();
         }
+
+        _wallPaths = paths;
+        _wallPathCenter = center;
+        _wallPathScale = scale;
+        _wallPathRevision = _wallRevision;
+    }
+
+    private void DisposeWallPaths()
+    {
+        for (var i = 0; i < _wallPaths.Length; i++)
+        {
+            _wallPaths[i]?.Dispose();
+        }
+
+        _wallPaths = [];
+        _wallPathRevision = -1;
     }
 
     private void DrawPoints(
@@ -535,17 +616,28 @@ internal sealed class MapCanvasView : SKCanvasView
 
     private void DrawScan(SKCanvas canvas, MapScene scene, SKPoint center, float scale)
     {
+        var scan = scene.CurrentScan;
+        if (scan.Count == 0)
+        {
+            return;
+        }
+
         var scanPaint = _scanPaint;
         scanPaint.StrokeWidth = _density;
         var origin = ToScreen(scene.RobotPose.X, scene.RobotPose.Y, center, scale);
         var cos = Math.Cos(scene.ScanPose.Theta);
         var sin = Math.Sin(scene.ScanPose.Theta);
-        foreach (var point in scene.CurrentScan)
+        using var pathBuilder = new SKPathBuilder();
+        foreach (var point in scan)
         {
             var worldX = scene.ScanPose.X + cos * point.X - sin * point.Y;
             var worldY = scene.ScanPose.Y + sin * point.X + cos * point.Y;
-            canvas.DrawLine(origin, ToScreen(worldX, worldY, center, scale), scanPaint);
+            pathBuilder.MoveTo(origin);
+            pathBuilder.LineTo(ToScreen(worldX, worldY, center, scale));
         }
+
+        using var path = pathBuilder.Detach();
+        canvas.DrawPath(path, scanPaint);
     }
 
     private void DrawRobot(
@@ -591,24 +683,39 @@ internal sealed class MapCanvasView : SKCanvasView
         canvas.DrawCircle(position, haloRadius, haloPaint);
         canvas.DrawCircle(position, bodyRadius, bodyPaint);
         canvas.DrawLine(position, headingEnd, headingPaint);
-        var perpendicular = new SKPoint(-direction.Y, direction.X);
-        var arrowLength = 0.16f * baseScale;
-        var arrowHalfWidth = 0.07f * baseScale;
-        using var arrowPath = new SKPathBuilder();
-        arrowPath.MoveTo(headingEnd);
-        arrowPath.LineTo(
-            headingEnd.X - direction.X * arrowLength + perpendicular.X * arrowHalfWidth,
-            headingEnd.Y - direction.Y * arrowLength + perpendicular.Y * arrowHalfWidth);
-        arrowPath.LineTo(
-            headingEnd.X - direction.X * arrowLength - perpendicular.X * arrowHalfWidth,
-            headingEnd.Y - direction.Y * arrowLength - perpendicular.Y * arrowHalfWidth);
-        arrowPath.Close();
-        using var arrow = arrowPath.Detach();
-        canvas.DrawPath(arrow, headingPaint);
+        EnsureArrowPath(baseScale);
+        canvas.Save();
+        canvas.Translate(headingEnd.X, headingEnd.Y);
+        canvas.RotateRadians((float)Math.Atan2(direction.Y, direction.X));
+        if (_arrowPath is { } arrow)
+        {
+            canvas.DrawPath(arrow, headingPaint);
+        }
+
+        canvas.Restore();
 
         canvas.DrawCircle(position, bodyRadius, outlinePaint);
         canvas.DrawRect(labelX, labelY, labelWidth + 8 * _density, labelHeight, labelBackgroundPaint);
         canvas.DrawText(label, labelX + 4 * _density, labelY + 9 * _density, SKTextAlign.Left, labelFont, labelPaint);
+    }
+
+    private void EnsureArrowPath(float baseScale)
+    {
+        if (_arrowPath is not null && _arrowPathScale == baseScale)
+        {
+            return;
+        }
+
+        _arrowPath?.Dispose();
+        var arrowLength = 0.16f * baseScale;
+        var arrowHalfWidth = 0.07f * baseScale;
+        using var builder = new SKPathBuilder();
+        builder.MoveTo(0, 0);
+        builder.LineTo(-arrowLength, arrowHalfWidth);
+        builder.LineTo(-arrowLength, -arrowHalfWidth);
+        builder.Close();
+        _arrowPath = builder.Detach();
+        _arrowPathScale = baseScale;
     }
 
     private void DrawLegend(SKCanvas canvas, int width)

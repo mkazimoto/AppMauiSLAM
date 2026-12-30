@@ -78,25 +78,47 @@ internal sealed class SlamController : IDisposable
     public async Task LoadInitialMapAsync()
     {
         var map = Simulator.CurrentMap;
-        SavedMap? saved;
-        try
+        Exception? loadError = null;
+        var restored = false;
+        await Task.Run(() =>
         {
-            saved = await Task.Run(() => _storage.Load(map));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            SavedMap? saved;
+            try
+            {
+                saved = _storage.Load(map);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                loadError = ex;
+                return;
+            }
+
+            if (saved is null)
+            {
+                return;
+            }
+
+            lock (_simulationGate)
+            {
+                if (IsUsbConnected)
+                {
+                    return;
+                }
+
+                Interlocked.Increment(ref _simulationVersion);
+                Simulator.RestoreMap(saved);
+                restored = true;
+            }
+        });
+
+        if (loadError is not null)
         {
-            Notify("Não foi possível carregar o mapa salvo.", ex);
+            Notify("Não foi possível carregar o mapa salvo.", loadError);
             return;
         }
 
-        if (saved is not null && !IsUsbConnected)
+        if (restored)
         {
-            lock (_simulationGate)
-            {
-                Interlocked.Increment(ref _simulationVersion);
-                Simulator.RestoreMap(saved);
-            }
-
             StateChanged?.Invoke();
         }
     }
@@ -178,31 +200,48 @@ internal sealed class SlamController : IDisposable
             return false;
         }
 
-        SavedMap? saved;
-        try
+        Exception? loadError = null;
+        var changed = await Task.Run(() =>
         {
-            saved = await Task.Run(() => _storage.Load(map));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            SavedMap? saved;
+            try
+            {
+                saved = _storage.Load(map);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                loadError = ex;
+                return false;
+            }
+
+            lock (_simulationGate)
+            {
+                if (IsUsbConnected || map == Simulator.CurrentMap)
+                {
+                    return false;
+                }
+
+                Interlocked.Increment(ref _simulationVersion);
+                Simulator.LoadMap(map);
+                if (saved is not null)
+                {
+                    Simulator.RestoreMap(saved);
+                }
+
+                return true;
+            }
+        });
+
+        if (loadError is not null)
         {
             StateChanged?.Invoke();
-            Notify("Não foi possível carregar o mapa salvo. O ambiente anterior foi mantido.", ex);
+            Notify("Não foi possível carregar o mapa salvo. O ambiente anterior foi mantido.", loadError);
             return false;
         }
 
-        if (IsUsbConnected || map == Simulator.CurrentMap)
+        if (!changed)
         {
             return false;
-        }
-
-        lock (_simulationGate)
-        {
-            Interlocked.Increment(ref _simulationVersion);
-            Simulator.LoadMap(map);
-            if (saved is not null)
-            {
-                Simulator.RestoreMap(saved);
-            }
         }
 
         StateChanged?.Invoke();
@@ -461,10 +500,28 @@ internal sealed class SlamController : IDisposable
                    ReferenceEquals(session, _session) &&
                    Interlocked.Exchange(ref _latestScan, null) is { } scan)
             {
-                ScanFix fix;
+                bool applied;
                 try
                 {
-                    fix = await Task.Run(() => Simulator.LocateScan(scan)).ConfigureAwait(false);
+                    applied = await Task.Run(() =>
+                    {
+                        var located = Simulator.LocateScan(scan);
+                        if (!ReferenceEquals(session, _session) || _externalInputPaused)
+                        {
+                            return false;
+                        }
+
+                        lock (_simulationGate)
+                        {
+                            if (!ReferenceEquals(session, _session) || _externalInputPaused)
+                            {
+                                return false;
+                            }
+
+                            Simulator.ApplyScan(located);
+                            return true;
+                        }
+                    }).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -479,7 +536,12 @@ internal sealed class SlamController : IDisposable
                     return;
                 }
 
-                await ApplyScanAsync(session, scan, fix).ConfigureAwait(false);
+                if (!applied)
+                {
+                    continue;
+                }
+
+                await NotifyScanAppliedAsync(session, scan).ConfigureAwait(false);
             }
         }
         finally
@@ -494,9 +556,9 @@ internal sealed class SlamController : IDisposable
         }
     }
 
-    private Task ApplyScanAsync(Esp32LidarSession session, IReadOnlyList<PointF> scan, ScanFix fix)
+    private Task NotifyScanAppliedAsync(Esp32LidarSession session, IReadOnlyList<PointF> scan)
     {
-        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _dispatcher.Post(() =>
         {
             try
@@ -504,11 +566,6 @@ internal sealed class SlamController : IDisposable
                 if (!ReferenceEquals(session, _session) || _externalInputPaused)
                 {
                     return;
-                }
-
-                lock (_simulationGate)
-                {
-                    Simulator.ApplyScan(fix);
                 }
 
                 if (_navigator.IsActive)
@@ -527,10 +584,10 @@ internal sealed class SlamController : IDisposable
             }
             finally
             {
-                applied.TrySetResult();
+                notified.TrySetResult();
             }
         });
-        return applied.Task;
+        return notified.Task;
     }
 
     private void UpdateAutonomousNavigation(Esp32LidarSession session)

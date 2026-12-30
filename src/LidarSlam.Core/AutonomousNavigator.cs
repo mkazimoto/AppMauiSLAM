@@ -81,6 +81,7 @@ internal sealed class AutonomousNavigator
     private int _lostScans;
     private int _pendingScans;
     private int _recoveryAttempts;
+    private int _processedLaserCells;
 
     public NavigationPhase Phase { get; private set; } = NavigationPhase.Inactive;
     public bool IsActive => Phase is NavigationPhase.Exploring or NavigationPhase.Returning;
@@ -94,6 +95,8 @@ internal sealed class AutonomousNavigator
         _lostScans = 0;
         _pendingScans = 0;
         _recoveryAttempts = 0;
+        _processedLaserCells = 0;
+        Array.Clear(_knownFree);
         Status = "Navegação autônoma: aguardando canto de 90°";
     }
 
@@ -389,14 +392,24 @@ internal sealed class AutonomousNavigator
 
     private void BuildCoarseMap(NavigationInput input)
     {
-        Array.Clear(_knownFree);
         Array.Clear(_blocked);
-        foreach (var index in input.LaserCells)
+        var laserCells = input.LaserCells;
+        var laserCount = laserCells.Count;
+        if (laserCount < _processedLaserCells)
         {
+            Array.Clear(_knownFree);
+            _processedLaserCells = 0;
+        }
+
+        for (var i = _processedLaserCells; i < laserCount; i++)
+        {
+            var index = laserCells[i];
             var x = index % SlamSimulator.GridWidth / CellsPerCoarse;
             var y = index / SlamSimulator.GridWidth / CellsPerCoarse;
             _knownFree[y * CoarseWidth + x] = true;
         }
+
+        _processedLaserCells = laserCount;
 
         var clearanceSquared = ObstacleClearance * ObstacleClearance;
         var radius = (int)Math.Ceiling(ObstacleClearance / CoarseResolution);
