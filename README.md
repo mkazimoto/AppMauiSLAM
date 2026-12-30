@@ -1,8 +1,8 @@
-# SLAM 2D | Mapeamento e Localização Simultâneos (MAUI - Android)
-
-<img width="720" height="1600" alt="Screenshot_20261226_235752" src="https://github.com/user-attachments/assets/6117fe11-ad57-4c54-a4e0-a20d6d7ad16d" />
+<img width="426" height="976" alt="scrcpy_gWkpKBdT2W" src="https://github.com/user-attachments/assets/3bcbe2e2-b999-423e-9b6b-4857b3c53842" /># SLAM 2D | Mapeamento e Localização Simultâneos (MAUI - Android)
 
 Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de um robô com varreduras LIDAR sintéticas ou recebidas de um ESP32 via USB OTG. A interface, o protocolo serial e os algoritmos foram migrados do aplicativo Windows Forms `AppWinFormsSLAM`.
+
+![Uploading scrcpy_gWkpKBdT2W.gif…]()
 
 ## Requisitos
 
