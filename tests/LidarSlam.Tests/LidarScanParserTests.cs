@@ -96,4 +96,18 @@ public sealed class LidarScanParserTests
         var error = Assert.Single(errors);
         Assert.Contains("3\\u200B:1000", error, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TruncatesLongLinesInProtocolErrors()
+    {
+        var parser = new LidarScanParser();
+        var errors = new List<string>();
+        parser.ProtocolError += errors.Add;
+        var line = string.Concat(Enumerable.Repeat("113641911241", 8));
+
+        parser.Process((line + "\n").AsSpan());
+
+        var error = Assert.Single(errors);
+        Assert.StartsWith($"'{line[..60]}…' (esperado", error, StringComparison.Ordinal);
+    }
 }

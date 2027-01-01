@@ -8,6 +8,7 @@ internal sealed class LidarScanParser
 {
     private const double MaxRangeMillimeters = 6500;
     private const int MaxLineLength = 256;
+    private const int MaxPreviewLength = 60;
     private readonly char[] _line = new char[MaxLineLength];
     private readonly List<PointF> _scan = [];
     private int _lineLength;
@@ -78,8 +79,11 @@ internal sealed class LidarScanParser
             !double.IsFinite(angle) || !double.IsFinite(distanceMillimeters) ||
             angle < 0 || angle >= 360)
         {
+            var preview = line.Length > MaxPreviewLength ? line[..MaxPreviewLength] : line;
+            var truncated = line.Length > MaxPreviewLength ? "…" : string.Empty;
             ProtocolError?.Invoke(
-                $"'{EscapeForDisplay(line)}' (esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
+                $"'{EscapeForDisplay(preview)}{truncated}' " +
+                "(esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
             return;
         }
 

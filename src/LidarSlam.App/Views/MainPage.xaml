@@ -270,7 +270,10 @@
                 <Label Text="{Binding PoseText}" Style="{StaticResource StatusLabelStyle}" />
                 <Label Text="{Binding ScanText}" Style="{StaticResource StatusLabelStyle}" />
                 <Label Text="{Binding QualityText}" Style="{StaticResource StatusLabelStyle}" />
-                <Label Text="{Binding InputStatusText}" Style="{StaticResource StatusLabelStyle}" />
+                <Label Text="{Binding InputStatusText}"
+                       Style="{StaticResource StatusLabelStyle}"
+                       LineBreakMode="CharacterWrap"
+                       MaxLines="3" />
             </VerticalStackLayout>
         </Border>
     </Grid>
