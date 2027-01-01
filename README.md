@@ -4,6 +4,8 @@ Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de
 
 <img width="426" height="976" alt="scrcpy_gWkpKBdT2W" src="https://github.com/user-attachments/assets/3bcbe2e2-b999-423e-9b6b-4857b3c53842" />
 
+<img width="1476" height="658" alt="Conexão dos dispositivos" src="https://github.com/user-attachments/assets/6aa7419b-c4a2-4b15-8478-c9f11de1ce5b" />
+
 ## Requisitos
 
 - SDK do .NET 10.
