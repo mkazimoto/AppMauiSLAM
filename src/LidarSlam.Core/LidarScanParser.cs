@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Globalization;
+using System.Text;
 
 namespace LidarSlam.Core;
 
@@ -40,6 +41,10 @@ internal sealed class LidarScanParser
         {
             return;
         }
+        else if (IsSerialNoise(character))
+        {
+            return;
+        }
         else if (_lineLength < MaxLineLength)
         {
             _line[_lineLength++] = character;
@@ -52,6 +57,10 @@ internal sealed class LidarScanParser
         }
     }
 
+    // NUL, CR solto, DEL e BOM vindos do USB/CDC não fazem parte da amostra CSV e não devem invalidá-la.
+    private static bool IsSerialNoise(char character) =>
+        character < ' ' || character == '\u007F' || character == '\uFEFF';
+
     private void ProcessLine(ReadOnlySpan<char> line)
     {
         line = line.Trim();
@@ -63,13 +72,14 @@ internal sealed class LidarScanParser
         var separator = line.IndexOfAny(',', ':');
         if (separator < 0 ||
             line[(separator + 1)..].IndexOfAny(',', ':') >= 0 ||
-            !double.TryParse(line[..separator], NumberStyles.Float, CultureInfo.InvariantCulture, out var angle) ||
+            !double.TryParse(line[..separator].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var angle) ||
             !double.TryParse(
-                line[(separator + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var distanceMillimeters) ||
+                line[(separator + 1)..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var distanceMillimeters) ||
             !double.IsFinite(angle) || !double.IsFinite(distanceMillimeters) ||
             angle < 0 || angle >= 360)
         {
-            ProtocolError?.Invoke($"'{line.ToString()}' (esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
+            ProtocolError?.Invoke(
+                $"'{EscapeForDisplay(line)}' (esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
             return;
         }
 
@@ -96,4 +106,29 @@ internal sealed class LidarScanParser
             (float)(distanceMeters * Math.Cos(radians)),
             (float)(distanceMeters * Math.Sin(radians))));
     }
+
+    // A mensagem de erro precisa mostrar caracteres invisíveis que invalidaram a linha.
+    private static string EscapeForDisplay(ReadOnlySpan<char> line)
+    {
+        StringBuilder? builder = null;
+        for (var index = 0; index < line.Length; index++)
+        {
+            var character = line[index];
+            if (!IsInvisible(character))
+            {
+                builder?.Append(character);
+                continue;
+            }
+
+            builder ??= new StringBuilder(line.Length + 8).Append(line[..index]);
+            builder.Append($"\\u{(int)character:X4}");
+        }
+
+        return builder?.ToString() ?? line.ToString();
+    }
+
+    private static bool IsInvisible(char character) =>
+        char.IsControl(character) ||
+        (char.IsWhiteSpace(character) && character != ' ') ||
+        char.GetUnicodeCategory(character) == UnicodeCategory.Format;
 }

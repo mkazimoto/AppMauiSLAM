@@ -85,7 +85,7 @@ A barra inferior mostra a pose estimada, o número de varreduras, o tamanho do m
 
 ## Protocolo do ESP32 e do LIDAR
 
-O aplicativo recebe uma amostra por linha no formato CSV `angulo_graus,distancia_mm` (ou `angulo_graus:distancia_mm`), terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos fecha uma varredura. Distâncias menores ou iguais a zero e maiores que 6500 mm são ignoradas; linhas inválidas geram uma mensagem de protocolo.
+O aplicativo recebe uma amostra por linha no formato CSV `angulo_graus,distancia_mm` (ou `angulo_graus:distancia_mm`), terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos fecha uma varredura. Distâncias menores ou iguais a zero e maiores que 6500 mm são ignoradas; linhas inválidas geram uma mensagem de protocolo. Espaços ao redor do separador e caracteres de controle vindos do USB/CDC (como NUL e CR solto) são ignorados, e a mensagem de protocolo mostra esses caracteres invisíveis de forma escapada (`\u0000`).
 
 Na mesma conexão, o aplicativo envia comandos de movimento, um por linha terminada em `\n`: `FRENTE`, `ESQUERDA`, `DIREITA` e `VOLTAR`. Recomenda-se um passo de translação em torno de 10 cm e um passo de giro em torno de 15° no firmware.
 

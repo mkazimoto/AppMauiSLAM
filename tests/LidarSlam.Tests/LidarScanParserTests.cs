@@ -67,4 +67,33 @@ public sealed class LidarScanParserTests
         var scan = Assert.Single(scans);
         Assert.Single(scan);
     }
+
+    [Fact]
+    public void IgnoresSerialNoiseAndWhitespaceAroundFields()
+    {
+        var parser = new LidarScanParser();
+        var scans = new List<IReadOnlyList<PointF>>();
+        var errors = new List<string>();
+        parser.ScanCompleted += scans.Add;
+        parser.ProtocolError += errors.Add;
+
+        parser.Process("\u00003:863417\u0000\n10: 1000\n20 ,2000\n350,1000\n".AsSpan());
+
+        Assert.Empty(errors);
+        var scan = Assert.Single(scans);
+        Assert.Equal(2, scan.Count);
+    }
+
+    [Fact]
+    public void EscapesInvisibleCharactersInProtocolErrors()
+    {
+        var parser = new LidarScanParser();
+        var errors = new List<string>();
+        parser.ProtocolError += errors.Add;
+
+        parser.Process("3\u200B:1000\n".AsSpan());
+
+        var error = Assert.Single(errors);
+        Assert.Contains("3\\u200B:1000", error, StringComparison.Ordinal);
+    }
 }
