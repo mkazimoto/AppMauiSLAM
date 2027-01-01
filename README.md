@@ -6,7 +6,7 @@ Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de
 
 <img width="1476" height="658" alt="Conexão dos dispositivos" src="https://github.com/user-attachments/assets/6aa7419b-c4a2-4b15-8478-c9f11de1ce5b" />
 
-O projeto de firmware de referência está em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
+O projeto de firmware de referência do ESP32 com o LIDAR está em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
 
 ## Requisitos
 
