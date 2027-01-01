@@ -6,6 +6,8 @@ Aplicativo .NET MAUI para Android que demonstra mapeamento 2D e localização de
 
 <img width="1476" height="658" alt="Conexão dos dispositivos" src="https://github.com/user-attachments/assets/6aa7419b-c4a2-4b15-8478-c9f11de1ce5b" />
 
+O projeto de firmware de referência está em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
+
 ## Requisitos
 
 - SDK do .NET 10.
@@ -91,7 +93,7 @@ O aplicativo recebe uma amostra por linha no formato CSV `angulo_graus,distancia
 
 Na mesma conexão, o aplicativo envia comandos de movimento, um por linha terminada em `\n`: `FRENTE`, `ESQUERDA`, `DIREITA` e `VOLTAR`. Recomenda-se um passo de translação em torno de 10 cm e um passo de giro em torno de 15° no firmware.
 
-O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor. O projeto de firmware de referência está em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
+O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor. 
 
 No modo USB, o mapeamento aguarda uma varredura com duas paredes perpendiculares próximas para definir os eixos do mapa e a pose inicial na origem. As regras de alinhamento inicial, localização, preservação do mapa quando a localização é perdida, células temporárias, remoção de obstáculos móveis e salvamento automático são as mesmas do aplicativo original. Como feixes próximos da parede são mais precisos que feixes distantes, uma medição feita mais perto corrige a posição de uma parede definida por feixes distantes, deslocando a célula para a posição mais precisa medida e mantendo a evidência acumulada; medições mais distantes depois disso apenas reforçam a posição corrigida.
 
